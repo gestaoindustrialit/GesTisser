@@ -654,6 +654,9 @@ if (!in_array('show_in_shopfloor', $absenceReasonColumns, true)) {
 
 $absenceReasonsCreateStmt = $pdo->query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'shopfloor_absence_reasons' LIMIT 1");
 $absenceReasonsCreateSql = $absenceReasonsCreateStmt ? (string) ($absenceReasonsCreateStmt->fetchColumn() ?: '') : '';
+if ($absenceReasonsCreateStmt) {
+    $absenceReasonsCreateStmt->closeCursor();
+}
 if ($absenceReasonsCreateSql !== '' && stripos($absenceReasonsCreateSql, 'label TEXT NOT NULL UNIQUE') !== false) {
     $pdo->exec('PRAGMA foreign_keys = OFF');
     try {
@@ -746,8 +749,8 @@ $breakReasonSeedKey = 'shopfloor_break_reasons_seeded';
 $breakReasonSeedStmt = $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1');
 $breakReasonSeedStmt->execute([$breakReasonSeedKey]);
 $breakReasonSeedState = $breakReasonSeedStmt->fetchColumn();
-$breakReasonCountStmt = $pdo->query('SELECT COUNT(*) FROM shopfloor_break_reasons');
-$breakReasonCount = (int) ($breakReasonCountStmt ? $breakReasonCountStmt->fetchColumn() : 0);
+$breakReasonSeedStmt->closeCursor();
+$breakReasonCount = (int) $pdo->query('SELECT COUNT(*) FROM shopfloor_break_reasons')->fetchColumn();
 if ($breakReasonSeedState === false && $breakReasonCount === 0) {
     $defaultBreakReasonStmt = $pdo->prepare('INSERT INTO shopfloor_break_reasons(code, label, notes, planned_seconds, break_type, requires_comment, is_active, created_by) VALUES (?, ?, ?, ?, ?, ?, 1, NULL)');
     foreach ([
@@ -772,8 +775,8 @@ $absenceReasonSeedKey = 'shopfloor_absence_reasons_seeded';
 $absenceReasonSeedStmt = $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1');
 $absenceReasonSeedStmt->execute([$absenceReasonSeedKey]);
 $absenceReasonSeedState = $absenceReasonSeedStmt->fetchColumn();
-$absenceReasonCountStmt = $pdo->query('SELECT COUNT(*) FROM shopfloor_absence_reasons');
-$absenceReasonCount = (int) ($absenceReasonCountStmt ? $absenceReasonCountStmt->fetchColumn() : 0);
+$absenceReasonSeedStmt->closeCursor();
+$absenceReasonCount = (int) $pdo->query('SELECT COUNT(*) FROM shopfloor_absence_reasons')->fetchColumn();
 
 if ($absenceReasonSeedState === false && $absenceReasonCount === 0) {
     $defaultAbsenceReasonStmt = $pdo->prepare('INSERT OR IGNORE INTO shopfloor_absence_reasons(reason_type, reason_code, sage_code, label, color, show_in_shopfloor, is_active, created_by) VALUES (?, ?, ?, ?, ?, 1, 1, NULL)');
@@ -1704,6 +1707,7 @@ if ($ruleSetsCount === 0) {
 $timeStorageVersion = $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ?');
 $timeStorageVersion->execute(['time_storage_unit_version']);
 $currentTimeStorageVersion = $timeStorageVersion->fetchColumn();
+$timeStorageVersion->closeCursor();
 
 if ($currentTimeStorageVersion === 'minutes') {
     $pdo->exec('UPDATE tasks SET estimated_minutes = estimated_minutes * 60 WHERE estimated_minutes IS NOT NULL');

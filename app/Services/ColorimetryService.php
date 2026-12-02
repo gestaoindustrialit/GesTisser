@@ -8,11 +8,35 @@ class ColorimetryService
     public function __construct(PDO $db, array $user) { $this->db=$db; $this->user=$user; }
     public static function migrate(PDO $db)
     {
-        $s=$db->query("SELECT 1 FROM sqlite_master WHERE name='erp_ink_schema_migrations'");
-        if($s->fetchColumn())return;
+        $schemaInstalled = (bool) $db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='erp_ink_schema_migrations'")->fetchColumn();
+        $permissions = [
+            'ink.prepare' => ['Colorista', 'Consultar, preparar, corrigir, consumir e imprimir tintas'],
+            'ink.formula.create' => ['Criar fórmulas de tinta', 'Criar cores e versões em desenvolvimento'],
+            'ink.formula.approve' => ['Aprovar fórmulas de tinta', 'Validar ou desativar fórmulas'],
+        ];
+        $codes = array_keys($permissions);
+        $check = $db->prepare('SELECT COUNT(*) FROM erp_permissions WHERE code IN (?, ?, ?)');
+        $check->execute($codes);
+        $permissionsInstalled = (int) $check->fetchColumn() === count($codes);
+        $check->closeCursor();
+        if ($schemaInstalled && $permissionsInstalled) {
+            return;
+        }
+
         $db->exec('BEGIN IMMEDIATE');
-        try {$db->exec(file_get_contents(__DIR__.'/../../migrations/colorimetry.sql'));$db->exec('COMMIT');}
-        catch(Throwable $e){$db->exec('ROLLBACK');throw $e;}
+        try {
+            if (!$schemaInstalled) {
+                $db->exec(file_get_contents(__DIR__ . '/../../migrations/colorimetry.sql'));
+            }
+            $insert = $db->prepare('INSERT OR IGNORE INTO erp_permissions(code, label, description) VALUES (?, ?, ?)');
+            foreach ($permissions as $code => $details) {
+                $insert->execute([$code, $details[0], $details[1]]);
+            }
+            $db->exec('COMMIT');
+        } catch (Throwable $exception) {
+            $db->exec('ROLLBACK');
+            throw $exception;
+        }
     }
     public function can($permission='ink.prepare') { return gt_erp_user_can($this->db,$this->user,$permission); }
     public function authorize($permission='ink.prepare')

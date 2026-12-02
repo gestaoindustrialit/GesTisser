@@ -3,14 +3,14 @@ require_once __DIR__ . '/helpers.php';
 require_once __DIR__ . '/app/Services/UserSpreadsheetExport.php';
 require_login();
 require_once __DIR__.'/app/Services/ColorimetryService.php';
-gt_erp_run_phase1_migrations($pdo);
-ColorimetryService::migrate($pdo);
-
 $userId = (int) $_SESSION['user_id'];
 if (!is_admin($pdo, $userId)) {
     http_response_code(403);
     exit('Acesso reservado a administradores.');
 }
+
+gt_erp_run_phase1_migrations($pdo);
+ColorimetryService::migrate($pdo);
 
 function ink_save_user_permissions(PDO $pdo, $id)
 {
@@ -564,6 +564,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($name === '' || $username === '' || $email === '' || $password === '') {
             $flashError = 'Preencha nome, utilizador, email e password para criar utilizador.';
+        } elseif ($departmentId > 0 && !isset($departmentNameById[$departmentId])) {
+            $flashError = 'O departamento selecionado já não está disponível. Selecione outro departamento.';
+        } elseif ($scheduleId > 0 && !isset($scheduleNameById[$scheduleId])) {
+            $flashError = 'O horário selecionado já não está disponível. Selecione outro horário.';
         } elseif ($personalEmail !== '' && filter_var($personalEmail, FILTER_VALIDATE_EMAIL) === false) {
             $flashError = 'Introduza um email pessoal válido.';
         } elseif ($citizenCardExpiryDate !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $citizenCardExpiryDate)) {
@@ -592,12 +596,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             try {
+                $passwordHash = password_hash($password, PASSWORD_DEFAULT);
+                $pdo->beginTransaction();
                 $stmt = $pdo->prepare('INSERT INTO users(name, username, email, password, is_admin, access_profile, is_active, must_change_password, pin_code_hash, pin_code, pin_only_login, user_type, user_number, title, short_name, initials, email_notifications_active, sms_notifications_active, profession, category, manager_name, department, department_id, schedule_id, hire_date, birth_date, termination_date, timezone, phone, mobile, notes, send_access_email, personal_email, tax_number, social_security_number, address, postal_code, parish, municipality, district, place_of_birth, nationality, citizen_card_number, citizen_card_expiry_date, marital_status, dependents_count) VALUES (' . implode(', ', array_fill(0, 46, '?')) . ')');
                 $stmt->execute([
                     $name,
                     $username,
                     $email,
-                    password_hash($password, PASSWORD_DEFAULT),
+                    $passwordHash,
                     $isAdmin,
                     $accessProfile,
                     $isActive,
@@ -633,8 +639,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $createdUserId = (int) $pdo->lastInsertId();
                 $pdo->prepare('UPDATE users SET crm_enabled = ? WHERE id = ?')->execute([$crmEnabled, $createdUserId]);
                 ink_save_user_permissions($pdo, $createdUserId);
+                $pdo->commit();
                 $flashSuccess = 'Utilizador criado com sucesso.';
-            } catch (PDOException $e) {
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
                 if (stripos($e->getMessage(), 'users.email') !== false) {
                     $flashError = build_user_conflict_message('email', $email, find_user_conflict($pdo, 'email', $email));
                 } elseif (stripos($e->getMessage(), 'users.username') !== false) {
@@ -704,16 +714,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $existingPinCodeHash = null;
         $existingUserData = null;
         if ($targetUserId > 0) {
-            $existingUserStmt = $pdo->prepare('SELECT pin_code_hash, is_admin, is_active, pin_only_login FROM users WHERE id = ? LIMIT 1');
+            $existingUserStmt = $pdo->prepare('SELECT pin_code_hash, pin_code, is_admin, is_active, pin_only_login FROM users WHERE id = ? LIMIT 1');
             $existingUserStmt->execute([$targetUserId]);
             $existingUserData = $existingUserStmt->fetch(PDO::FETCH_ASSOC) ?: null;
-            $existingPinCodeHash = $existingUserData ? (string) ($existingUserData['pin_code_hash'] ?? '') : null;
+            $existingUserStmt->closeCursor();
+            $existingPinCodeHash = trim((string) ($existingUserData['pin_code_hash'] ?? ''))
+                ?: trim((string) ($existingUserData['pin_code'] ?? ''));
         }
 
         if ($targetUserId <= 0 || $name === '' || $username === '' || $email === '') {
             $flashError = 'Dados inválidos para atualizar utilizador.';
         } elseif (!$existingUserData) {
             $flashError = 'Utilizador não encontrado para atualização.';
+        } elseif ($departmentId > 0 && !isset($departmentNameById[$departmentId])) {
+            $flashError = 'O departamento selecionado já não está disponível. Selecione outro departamento.';
+        } elseif ($scheduleId > 0 && !isset($scheduleNameById[$scheduleId])) {
+            $flashError = 'O horário selecionado já não está disponível. Selecione outro horário.';
         } elseif ($personalEmail !== '' && filter_var($personalEmail, FILTER_VALIDATE_EMAIL) === false) {
             $flashError = 'Introduza um email pessoal válido.';
         } elseif ($citizenCardExpiryDate !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $citizenCardExpiryDate)) {
@@ -746,11 +762,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             try {
-                $passwordWasUpdated = false;
-                if ($password !== '') {
+                $passwordWasUpdated = $password !== '';
+                $passwordHash = $passwordWasUpdated ? password_hash($password, PASSWORD_DEFAULT) : null;
+                $pdo->beginTransaction();
+                if ($passwordWasUpdated) {
                     $stmt = $pdo->prepare('UPDATE users SET name = ?, username = ?, email = ?, password = ?, is_admin = ?, access_profile = ?, is_active = ?, must_change_password = ?, pin_code_hash = COALESCE(?, pin_code_hash), pin_code = COALESCE(?, pin_code), pin_only_login = ?, user_type = ?, user_number = ?, title = ?, short_name = ?, initials = ?, email_notifications_active = ?, sms_notifications_active = ?, profession = ?, category = ?, manager_name = ?, department = ?, department_id = ?, schedule_id = ?, hire_date = ?, birth_date = ?, termination_date = ?, timezone = ?, phone = ?, mobile = ?, notes = ?, send_access_email = ?, personal_email = ?, tax_number = ?, social_security_number = ?, address = ?, postal_code = ?, parish = ?, municipality = ?, district = ?, place_of_birth = ?, nationality = ?, citizen_card_number = ?, citizen_card_expiry_date = ?, marital_status = ?, dependents_count = ?, crm_enabled = ? WHERE id = ?');
-                    $stmt->execute([$name, $username, $email, password_hash($password, PASSWORD_DEFAULT), $isTargetAdmin, $accessProfile, $isActive, $mustChangePassword, $pinCodeHash, $pinCodeHash, $pinOnlyLogin, $userType, $userNumber, $title, $shortName, $initials, $emailNotificationsActive, $smsNotificationsActive, $profession, $category, $managerName, $department, $departmentId > 0 ? $departmentId : null, $scheduleId > 0 ? $scheduleId : null, $hireDate, $birthDate, $terminationDate, $timezone, $phone, $mobile, $notes, $sendAccessEmail, $personalEmail, $taxNumber, $socialSecurityNumber, $address, $postalCode, $parish, $municipality, $district, $placeOfBirth, $nationality, $citizenCardNumber, $citizenCardExpiryDate !== '' ? $citizenCardExpiryDate : null, $maritalStatus, $dependentsCount, $crmEnabled, $targetUserId]);
-                    $passwordWasUpdated = true;
+                    $stmt->execute([$name, $username, $email, $passwordHash, $isTargetAdmin, $accessProfile, $isActive, $mustChangePassword, $pinCodeHash, $pinCodeHash, $pinOnlyLogin, $userType, $userNumber, $title, $shortName, $initials, $emailNotificationsActive, $smsNotificationsActive, $profession, $category, $managerName, $department, $departmentId > 0 ? $departmentId : null, $scheduleId > 0 ? $scheduleId : null, $hireDate, $birthDate, $terminationDate, $timezone, $phone, $mobile, $notes, $sendAccessEmail, $personalEmail, $taxNumber, $socialSecurityNumber, $address, $postalCode, $parish, $municipality, $district, $placeOfBirth, $nationality, $citizenCardNumber, $citizenCardExpiryDate !== '' ? $citizenCardExpiryDate : null, $maritalStatus, $dependentsCount, $crmEnabled, $targetUserId]);
                 } else {
                     $stmt = $pdo->prepare('UPDATE users SET name = ?, username = ?, email = ?, is_admin = ?, access_profile = ?, is_active = ?, must_change_password = ?, pin_code_hash = COALESCE(?, pin_code_hash), pin_code = COALESCE(?, pin_code), pin_only_login = ?, user_type = ?, user_number = ?, title = ?, short_name = ?, initials = ?, email_notifications_active = ?, sms_notifications_active = ?, profession = ?, category = ?, manager_name = ?, department = ?, department_id = ?, schedule_id = ?, hire_date = ?, birth_date = ?, termination_date = ?, timezone = ?, phone = ?, mobile = ?, notes = ?, send_access_email = ?, personal_email = ?, tax_number = ?, social_security_number = ?, address = ?, postal_code = ?, parish = ?, municipality = ?, district = ?, place_of_birth = ?, nationality = ?, citizen_card_number = ?, citizen_card_expiry_date = ?, marital_status = ?, dependents_count = ?, crm_enabled = ? WHERE id = ?');
                     $stmt->execute([$name, $username, $email, $isTargetAdmin, $accessProfile, $isActive, $mustChangePassword, $pinCodeHash, $pinCodeHash, $pinOnlyLogin, $userType, $userNumber, $title, $shortName, $initials, $emailNotificationsActive, $smsNotificationsActive, $profession, $category, $managerName, $department, $departmentId > 0 ? $departmentId : null, $scheduleId > 0 ? $scheduleId : null, $hireDate, $birthDate, $terminationDate, $timezone, $phone, $mobile, $notes, $sendAccessEmail, $personalEmail, $taxNumber, $socialSecurityNumber, $address, $postalCode, $parish, $municipality, $district, $placeOfBirth, $nationality, $citizenCardNumber, $citizenCardExpiryDate !== '' ? $citizenCardExpiryDate : null, $maritalStatus, $dependentsCount, $crmEnabled, $targetUserId]);
@@ -761,16 +778,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $passwordCheckStmt = $pdo->prepare('SELECT password FROM users WHERE id = ? LIMIT 1');
                     $passwordCheckStmt->execute([$targetUserId]);
                     $storedHash = (string) ($passwordCheckStmt->fetchColumn() ?: '');
+                    $passwordCheckStmt->closeCursor();
 
                     if ($storedHash === '' || !password_verify($password, $storedHash)) {
                         throw new RuntimeException('Falha na validação da password após atualização.');
                     }
                 }
 
+                $pdo->commit();
                 $flashSuccess = $passwordWasUpdated
                     ? 'Utilizador atualizado com sucesso (password alterada).'
                     : 'Utilizador atualizado com sucesso (password inalterada).';
             } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
                 if (stripos($e->getMessage(), 'users.email') !== false) {
                     $flashError = build_user_conflict_message('email', $email, find_user_conflict($pdo, 'email', $email, $targetUserId));
                 } elseif (stripos($e->getMessage(), 'users.username') !== false) {
@@ -1099,6 +1121,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $targetStmt = $pdo->prepare('SELECT id, name, is_admin FROM users WHERE id = ? LIMIT 1');
             $targetStmt->execute([$targetUserId]);
             $targetUser = $targetStmt->fetch(PDO::FETCH_ASSOC);
+            $targetStmt->closeCursor();
 
             if (!$targetUser) {
                 $flashError = 'Utilizador não encontrado.';

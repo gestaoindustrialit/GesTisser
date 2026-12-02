@@ -34,6 +34,7 @@ if ($directPinLogin && $email === '') {
          LIMIT 1'
     );
     $email = trim((string) ($pinGatewayStmt->fetchColumn() ?: ''));
+    $pinGatewayStmt->closeCursor();
 }
 $rememberLogin = $_SERVER['REQUEST_METHOD'] === 'POST'
     ? isset($_POST['remember_login'])
@@ -48,6 +49,19 @@ function safe_log_app_event(PDO $pdo, $userId, string $eventType, string $descri
         log_app_event($pdo, $userId, $eventType, $description, $context);
     } catch (Throwable $exception) {
         error_log('[GesTisser] Não foi possível registar evento de login: ' . $exception->getMessage());
+    }
+}
+
+function update_last_login(PDO $pdo, int $userId)
+{
+    try {
+        $pdo->prepare('UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$userId]);
+    } catch (PDOException $exception) {
+        $driverCode = ((int) ($exception->errorInfo[1] ?? 0)) & 255;
+        if ($driverCode !== 5 && $driverCode !== 6) {
+            throw $exception;
+        }
+        error_log('[GesTisser] Não foi possível atualizar a data do último login: ' . $exception->getMessage());
     }
 }
 
@@ -82,6 +96,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stmt = $pdo->prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) AND is_active = 1 LIMIT 1');
         $stmt->execute([$email]);
         $pendingUser = $stmt->fetch(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
 
         $isPinEntry = $pendingUser && ($directPinLogin || (int) $pendingUser['pin_only_login'] === 1);
         $pinIdentifier = RateLimiter::PIN_IDENTIFIER_PREFIX . $identifier;
@@ -108,7 +123,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $_SESSION['login_at'] = date('Y-m-d H:i:s');
                     $_SESSION['login_mode'] = 'password';
                     RateLimiter::recordLoginAttempt($pdo, $identifier, $requestIp, true);
-                    $pdo->prepare('UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int) $pendingUser['id']]);
+                    update_last_login($pdo, (int) $pendingUser['id']);
                     AuditLog::write($pdo, (int) $pendingUser['id'], 'auth.login_success', ['mode' => 'password']);
                     safe_log_app_event($pdo, (int) $pendingUser['id'], 'auth.login_success', 'Login com sucesso.');
                     redirect(authenticated_home_url($pendingUser));
@@ -148,7 +163,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $_SESSION['login_at'] = date('Y-m-d H:i:s');
                     $_SESSION['login_mode'] = 'pin';
                     RateLimiter::recordLoginAttempt($pdo, $pinIdentifier, $requestIp, true);
-                    $pdo->prepare('UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int) $matchedPinUser['id']]);
+                    update_last_login($pdo, (int) $matchedPinUser['id']);
                     AuditLog::write($pdo, (int) $matchedPinUser['id'], 'auth.login_success', ['mode' => 'pin']);
                     safe_log_app_event(
                         $pdo,
