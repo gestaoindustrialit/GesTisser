@@ -76,18 +76,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = trim((string) ($_POST['action'] ?? 'identify_user'));
     $identifier = strtolower($email !== '' ? $email : 'unknown');
 
-    if (RateLimiter::tooManyLoginAttempts($pdo, $identifier, $requestIp)) {
-        $error = 'Demasiadas tentativas de login. Tente novamente em 15 minutos.';
-    }
-
-    if ($error === null && $email === '') {
+    if ($email === '') {
         $error = 'Indique um email válido.';
-    } elseif ($error === null) {
+    } else {
         $stmt = $pdo->prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) AND is_active = 1 LIMIT 1');
         $stmt->execute([$email]);
         $pendingUser = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        if (!$pendingUser) {
+        $isPinEntry = $pendingUser && ($directPinLogin || (int) $pendingUser['pin_only_login'] === 1);
+        $pinIdentifier = RateLimiter::PIN_IDENTIFIER_PREFIX . $identifier;
+        $pinBlockedMessage = 'Demasiadas tentativas de PIN. Tente novamente em 1 minuto.';
+        if ($isPinEntry && $action === 'login_pin' && RateLimiter::isPinLoginBlocked($pdo, $pinIdentifier, $requestIp)) {
+            $loginMode = 'pin';
+            $error = $pinBlockedMessage;
+        } elseif (!($isPinEntry && in_array($action, ['identify_user', 'login_pin'], true))
+            && RateLimiter::tooManyLoginAttempts($pdo, $identifier, $requestIp)) {
+            $error = 'Demasiadas tentativas de login. Tente novamente em 15 minutos.';
+        } elseif (!$pendingUser) {
             RateLimiter::recordLoginAttempt($pdo, $identifier, $requestIp, false);
             safe_log_app_event($pdo, null, 'auth.login_failed', 'Tentativa de login falhada (email não encontrado ou inativo).', ['email' => $email]);
             $error = 'Credenciais inválidas.';
@@ -142,7 +147,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $_SESSION['user_id'] = (int) $matchedPinUser['id'];
                     $_SESSION['login_at'] = date('Y-m-d H:i:s');
                     $_SESSION['login_mode'] = 'pin';
-                    RateLimiter::recordLoginAttempt($pdo, $identifier, $requestIp, true);
+                    RateLimiter::recordLoginAttempt($pdo, $pinIdentifier, $requestIp, true);
                     $pdo->prepare('UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int) $matchedPinUser['id']]);
                     AuditLog::write($pdo, (int) $matchedPinUser['id'], 'auth.login_success', ['mode' => 'pin']);
                     safe_log_app_event(
@@ -155,9 +160,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     redirect('shopfloor.php');
                 }
 
-                RateLimiter::recordLoginAttempt($pdo, $identifier, $requestIp, false);
+                RateLimiter::recordLoginAttempt($pdo, $pinIdentifier, $requestIp, false);
                 safe_log_app_event($pdo, (int) $pendingUser['id'], 'auth.login_failed', 'Tentativa de login com PIN falhada.', ['email' => $email]);
-                $error = 'PIN inválido.';
+                $error = RateLimiter::isPinLoginBlocked($pdo, $pinIdentifier, $requestIp) ? $pinBlockedMessage : 'PIN inválido.';
             }
 
             if ($action === 'login_pin' && $loginMode !== 'pin') {

@@ -28,7 +28,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['print_action'])) {
     } else {
         $action = (string) ($_POST['action'] ?? 'save_settings');
         try {
-            if ($action === 'save_production_costs') {
+            if ($action === 'unlock_pin_login') {
+                $pdo->beginTransaction();
+                $clearedAttempts = RateLimiter::clearPinLoginFailures($pdo);
+                AuditLog::write($pdo, $userId, 'auth.pin_login_unlocked', ['cleared_attempts' => $clearedAttempts]);
+                $pdo->commit();
+                $flashSuccess = 'A entrada por PIN foi desbloqueada e a contagem de erros foi reiniciada.';
+            } elseif ($action === 'save_production_costs') {
                 $keys = is_array($_POST['cost_key'] ?? null) ? $_POST['cost_key'] : [];
                 $values = is_array($_POST['unit_cost'] ?? null) ? $_POST['unit_cost'] : [];
                 $units = is_array($_POST['unit'] ?? null) ? $_POST['unit'] : [];
@@ -240,6 +246,20 @@ require __DIR__ . '/partials/header.php';
 
 <?php if ($flashSuccess): ?><div class="alert alert-success"><?= h($flashSuccess) ?></div><?php endif; ?>
 <?php if ($flashError): ?><div class="alert alert-danger"><?= h($flashError) ?></div><?php endif; ?>
+
+<section class="card shadow-sm soft-card mb-3" aria-labelledby="pin-login-title">
+    <div class="card-body d-flex flex-wrap align-items-center justify-content-between gap-3">
+        <div>
+            <h2 class="h5 mb-1" id="pin-login-title">Entrada por PIN no Shopfloor</h2>
+            <p class="text-muted mb-0">Remove o bloqueio por tentativas falhadas e reinicia a contagem de erros.</p>
+        </div>
+        <form method="post">
+            <?= csrf_input() ?>
+            <input type="hidden" name="action" value="unlock_pin_login">
+            <button type="submit" class="btn btn-outline-primary">Desbloquear</button>
+        </form>
+    </div>
+</section>
 
 <details class="erp-settings-block" id="settings-costs"<?= $erpOpenBlock==='costs' ? ' open' : '' ?>><summary class="erp-settings-summary"><span class="erp-settings-icon"><i class="bi bi-cash-coin" aria-hidden="true"></i></span><span class="erp-settings-label"><span class="erp-settings-title" id="production-costs-title">Custos de produção</span><span class="erp-settings-description">Valores unitários e rubricas de referência</span></span><span class="erp-settings-count"><?= count($productionCosts) ?></span><i class="bi bi-chevron-down erp-settings-chevron" aria-hidden="true"></i></summary><section class="card shadow-sm soft-card" aria-labelledby="production-costs-title">
     <div class="card-body p-4">
