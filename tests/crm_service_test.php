@@ -21,3 +21,20 @@ $pdo->exec("INSERT INTO crm_opportunities(title,stage,estimated_value,probabilit
 $row=$pdo->query('SELECT stage,probability FROM crm_opportunities WHERE id='.$oid)->fetch();if($row['stage']!=='NEGOTIATION'||(int)$row['probability']!==80)throw new RuntimeException('Movimento ou probabilidade do pipeline falhou.');
 if((int)$pdo->query('SELECT COUNT(*) FROM crm_stage_history')->fetchColumn()!==1)throw new RuntimeException('Auditoria do pipeline não foi gravada.');
 echo "OK CRM: migração, privacidade e auditoria de pipeline\n";
+
+$pdo->exec('PRAGMA query_only=ON');
+crm_run_migrations($pdo);
+$pdo->exec('PRAGMA query_only=OFF');
+$pdo->exec("DELETE FROM crm_settings WHERE key='_schema_version'");
+$pdo->exec("UPDATE crm_settings SET value='21' WHERE key='crm_stale_lead_days'");
+crm_run_migrations($pdo);
+if (!crm_schema_is_current($pdo) || $pdo->query("SELECT value FROM crm_settings WHERE key='crm_stale_lead_days'")->fetchColumn() !== '21') {
+    throw new RuntimeException('A atualização da migração deve preservar configurações existentes.');
+}
+$second = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+$second->exec('CREATE TABLE erp_permissions(code TEXT UNIQUE, label TEXT, description TEXT)');
+crm_run_migrations($second);
+if (!crm_schema_is_current($second)) {
+    throw new RuntimeException('Cada base de dados deve executar a migração de CRM.');
+}
+echo "OK CRM: consultas sem escrita e migração de bases existentes\n";

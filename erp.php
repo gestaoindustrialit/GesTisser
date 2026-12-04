@@ -237,11 +237,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $saved=CustomerEditor::save($pdo,$_POST,$userId);
                 $flashSuccess=$saved['created']?'Cliente criado com sucesso.':'Cliente atualizado com sucesso.';
             } elseif ($action === 'import_customers' && gt_erp_user_can($pdo, $user, 'erp.customers')) {
-                if(empty($_FILES['customers_file']['tmp_name'])||!is_uploaded_file($_FILES['customers_file']['tmp_name'])){throw new RuntimeException('Selecione um ficheiro Excel ou CSV.');}
-                $extension=strtolower(pathinfo((string)($_FILES['customers_file']['name']??''),PATHINFO_EXTENSION));if(!in_array($extension,['csv','xlsx'],true)){throw new RuntimeException('Formato inválido. Utilize .xlsx ou .csv.');}
-                $rows=CustomerSpreadsheet::read($_FILES['customers_file']['tmp_name'],$extension);$mapping=CustomerSpreadsheet::columns();$count=0;
-                foreach($rows as $row){$columns=[];$params=[];foreach($row as $header=>$raw){$column=$mapping[$header];$value=trim((string)$raw);if(in_array($column,['discount_percent','balance','credit_limit'],true)){$value=(float)str_replace(',','.',$value);}if($column==='is_active'){$value=in_array(strtolower($value),['1','sim','yes','ativo'],true)?1:0;}$columns[]=$column;$params[]=$value;}$updates=[];foreach($columns as $column){if($column!=='code'){$updates[]=$column.'=excluded.'.$column;}}$pdo->prepare('INSERT INTO erp_customers('.implode(',',$columns).') VALUES ('.implode(',',array_fill(0,count($columns),'?')).') ON CONFLICT(code) DO UPDATE SET '.implode(',',$updates).',updated_at=CURRENT_TIMESTAMP')->execute($params);$count++;}
-                gt_erp_audit($pdo,$userId,'bulk_import','erp_customers',null,[],['rows'=>$count,'format'=>$extension]);$flashSuccess=$count.' cliente(s) importado(s) ou atualizado(s).';
+                $count = CustomerSpreadsheet::importUpload($pdo, $userId, $_FILES['customers_file'] ?? []);
+                $flashSuccess = $count . ' cliente(s) importado(s) ou atualizado(s).';
             } elseif ($action === 'save_supplier' && gt_erp_user_can($pdo, $user, 'erp.suppliers')) {
                 $id=(int)($_POST['supplier_id']??0);$fields=['code','name','tax_number','country','address','address_2','postal_code','phone','mobile','email','contact_name','salesperson','website','discount_percent','credit_limit','pefc_certified','stock_order_control','include_osaf','notes','is_active'];$values=[];
                 foreach($fields as $field){$raw=$_POST[$field]??'';$values[$field]=in_array($field,['discount_percent','credit_limit'],true)?(float)str_replace(',','.',(string)$raw):(in_array($field,['pefc_certified','stock_order_control','include_osaf','is_active'],true)?(int)$raw:trim((string)$raw));}
