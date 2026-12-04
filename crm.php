@@ -8,7 +8,47 @@ gt_erp_run_phase1_migrations($pdo); crm_run_migrations($pdo);
 $user=current_user($pdo)?:[];$crm=new CrmService($pdo,$user);
 if((int)($user['crm_enabled']??1)!==1||(int)($user['pin_only_login']??0)===1||!$crm->canView()){http_response_code(403);exit('O módulo de CRM não está ativo para este utilizador.');}
 $view=(string)($_GET['view']??'dashboard');$notice='';$error='';
-if($_SERVER['REQUEST_METHOD']==='POST'&&validate_csrf_or_abort(false)){
+$canExportCustomers = $view === 'customers' && gt_erp_user_can($pdo, $user, 'erp.view');
+$canImportCustomers = $view === 'customers' && gt_erp_user_can($pdo, $user, 'erp.customers');
+if ($view === 'customers') {
+    if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'export_customers') {
+        if (!$canExportCustomers) {
+            http_response_code(403);
+            exit('Sem permissão para exportar clientes.');
+        }
+        require_once __DIR__.'/app/Services/CustomerSpreadsheet.php';
+        CustomerSpreadsheet::export($pdo);
+        exit;
+    }
+    $notice = $_SESSION['crm_customer_import_notice'] ?? '';
+    unset($_SESSION['crm_customer_import_notice']);
+}
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'import_customers') {
+    if (!$canImportCustomers) {
+        http_response_code(403);
+        exit('Sem permissão para importar clientes.');
+    }
+    if (!validate_csrf_or_abort(false)) {
+        $error = 'Pedido inválido. Atualize a página e tente novamente.';
+    } else {
+        require_once __DIR__.'/app/Services/CustomerSpreadsheet.php';
+        try {
+            $pdo->beginTransaction();
+            $count = CustomerSpreadsheet::importUpload($pdo, (int)$user['id'], $_FILES['customers_file'] ?? []);
+            $pdo->commit();
+            $_SESSION['crm_customer_import_notice'] = $count . ' cliente(s) importado(s) ou atualizado(s).';
+            header('Location: crm.php?view=customers', true, 303);
+            exit;
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            safe_log('CRM customer import failed', ['message'=>$e->getMessage()]);
+            $error = $e instanceof RuntimeException && !($e instanceof PDOException)
+                ? $e->getMessage() : 'Não foi possível importar os clientes.';
+        }
+    }
+} else if($_SERVER['REQUEST_METHOD']==='POST'&&validate_csrf_or_abort(false)){
  try{$action=(string)($_POST['action']??'');if($action==='save_lead'){$id=$crm->saveLead($_POST);header('Location: crm.php?view=leads&created='.$id);exit;}if($action==='save_activity'){$crm->saveActivity($_POST);$notice='Atividade criada.';}if($action==='complete_activity'){$pdo->prepare('UPDATE crm_activities SET status="COMPLETED",completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND (assigned_to=? OR ?=1)')->execute([(int)$_POST['id'],(int)$user['id'],$crm->isAdmin()?1:0]);$notice='Atividade concluída.';}if($action==='move_opportunity'){$crm->moveOpportunity((int)$_POST['id'],(string)$_POST['stage']);if(($_SERVER['HTTP_ACCEPT']??'')==='application/json'){header('Content-Type: application/json');echo json_encode(['ok'=>true]);exit;}$notice='Pipeline atualizado.';}}
  catch(Throwable $e){$error=$e->getMessage();if(($_SERVER['HTTP_ACCEPT']??'')==='application/json'){http_response_code(422);header('Content-Type: application/json');echo json_encode(['ok'=>false,'error'=>$error]);exit;}}
 }
@@ -37,11 +77,43 @@ $money=function($v){return number_format((float)$v,0,',','.').' €';};
 <?php elseif($view==='pipeline'):?>
 <div class="crm-kanban" data-crm-kanban><?php foreach(['NEW'=>'Novo','CONTACTED'=>'Contactado','QUALIFIED'=>'Qualificado','PROPOSAL'=>'Proposta','NEGOTIATION'=>'Negociação','WON'=>'Ganho','LOST'=>'Perdido'] as $stage=>$label):?><section class="crm-column" data-stage="<?=$stage?>"><header><span><?=$label?></span><b><?=count(array_filter($opportunities,function($o)use($stage){return $o['stage']===$stage;}))?></b></header><div class="crm-dropzone"><?php foreach($opportunities as $o):if($o['stage']!==$stage)continue;?><article class="crm-deal" draggable="true" data-id="<?=$o['id']?>"><small><?=h($o['company_name'])?></small><h4><?=h($o['title'])?></h4><strong><?=$money($o['estimated_value'])?></strong><div class="progress"><span style="width:<?=$o['probability']?>%"></span></div><footer><span><?=$o['probability']?>%</span><span><i class="bi bi-person"></i> <?=h($o['assigned_name'])?></span></footer></article><?php endforeach;?></div></section><?php endforeach;?></div>
 <?php elseif($view==='customers'):?>
-<section class="crm-panel"><header><div><small>ERP + CRM</small><h3>Clientes 360º</h3></div></header><div class="crm-customer-grid"><?php foreach($customers as $c):?><a class="crm-customer" href="crm.php?view=customer&id=<?=$c['id']?>"><span class="crm-avatar"><?=h(strtoupper(substr($c['name'],0,2)))?></span><div><h4><?=h($c['name'])?></h4><p><?=h($c['city'].' · '.$c['tax_number'])?></p><div><span><b><?=$money($c['commercial_value'])?></b> volume ERP</span><span><b><?=$c['order_count']?></b> encomendas</span><span><b><?=h($c['last_order']?date('d/m/Y',strtotime($c['last_order'])):'—')?></b> última compra</span></div></div><i class="bi bi-chevron-right"></i></a><?php endforeach;?></div></section>
+<section class="crm-panel"><header><div><small>ERP + CRM</small><h3>Clientes 360º</h3></div>
+<div class="d-flex flex-wrap gap-2">
+    <?php if ($canExportCustomers): ?>
+        <a class="btn btn-sm btn-outline-success" href="crm.php?view=customers&amp;action=export_customers"><i class="bi bi-download"></i> Exportar Excel</a>
+    <?php endif; ?>
+    <?php if ($canImportCustomers): ?>
+        <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#customerImportModal"><i class="bi bi-upload"></i> Importar clientes</button>
+    <?php endif; ?>
+</div></header><div class="crm-customer-grid"><?php foreach($customers as $c):?><a class="crm-customer" href="crm.php?view=customer&id=<?=$c['id']?>"><span class="crm-avatar"><?=h(strtoupper(substr($c['name'],0,2)))?></span><div><h4><?=h($c['name'])?></h4><p><?=h($c['city'].' · '.$c['tax_number'])?></p><div><span><b><?=$money($c['commercial_value'])?></b> volume ERP</span><span><b><?=$c['order_count']?></b> encomendas</span><span><b><?=h($c['last_order']?date('d/m/Y',strtotime($c['last_order'])):'—')?></b> última compra</span></div></div><i class="bi bi-chevron-right"></i></a><?php endforeach;?></div></section>
 <?php else:?>
 <section class="crm-panel crm-empty-state"><i class="bi bi-cone-striped"></i><h3><?=h(str_replace('CRM · ','',$pageTitle))?></h3><p>Esta área partilha o modelo central do CRM e está pronta para evolução sem duplicar dados do ERP.</p><a class="btn btn-primary" href="crm.php">Voltar ao dashboard</a></section>
 <?php endif;?>
 </div>
+<?php if ($canImportCustomers): ?>
+<div class="modal fade" id="customerImportModal" tabindex="-1" aria-labelledby="customerImportTitle">
+    <div class="modal-dialog">
+        <form method="post" action="crm.php?view=customers" enctype="multipart/form-data" class="modal-content">
+            <?=csrf_input()?>
+            <input type="hidden" name="action" value="import_customers">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="customerImportTitle">Importar clientes</h2>
+                <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Fechar"></button>
+            </div>
+            <div class="modal-body">
+                <p>Indique o código e o nome de cada cliente. Os códigos existentes serão atualizados.</p>
+                <p><a href="erp_customer_template.php">Descarregar modelo Excel</a></p>
+                <label class="form-label" for="customerImportFile">Ficheiro Excel (.xlsx) ou CSV</label>
+                <input class="form-control" type="file" id="customerImportFile" name="customers_file" accept=".xlsx,.csv" required>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-outline-secondary" type="button" data-bs-dismiss="modal">Cancelar</button>
+                <button class="btn btn-primary" type="submit">Importar clientes</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
 <div class="modal fade" id="leadModal" tabindex="-1"><div class="modal-dialog modal-lg modal-dialog-scrollable"><form method="post" class="modal-content"><?=csrf_input()?><input type="hidden" name="action" value="save_lead"><div class="modal-header"><div><small class="text-primary fw-bold">PROSPEÇÃO</small><h2 class="modal-title fs-5">Novo lead</h2></div><button class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body"><div class="row g-3"><?php foreach(['company'=>'Empresa *','contact_name'=>'Contacto','email'=>'Email','phone'=>'Telefone','mobile'=>'Telemóvel','website'=>'Website','tax_number'=>'NIF','country'=>'País','district'=>'Distrito','locality'=>'Localidade','source'=>'Origem','segment'=>'Segmento','potential'=>'Potencial'] as $n=>$l):?><label class="col-md-6 form-label"><?=$l?><input class="form-control mt-1" name="<?=$n?>" <?=$n==='company'?'required':''?>></label><?php endforeach;?><label class="col-md-3 form-label">Prioridade<select class="form-select mt-1" name="priority"><option>LOW</option><option selected>MEDIUM</option><option>HIGH</option></select></label><label class="col-md-3 form-label">Valor estimado<input class="form-control mt-1" type="number" step=".01" name="estimated_value"></label><label class="col-md-3 form-label">Probabilidade<input class="form-control mt-1" type="number" min="0" max="100" name="probability" value="10"></label><label class="col-md-3 form-label">Decisão prevista<input class="form-control mt-1" type="date" name="expected_decision_date"></label><label class="col-12 form-label">Notas<textarea class="form-control mt-1" name="notes"></textarea></label></div></div><div class="modal-footer"><button class="btn btn-outline-secondary" data-bs-dismiss="modal" type="button">Cancelar</button><button class="btn btn-primary">Criar lead</button></div></form></div></div>
 <div class="modal fade" id="activityModal" tabindex="-1"><div class="modal-dialog"><form method="post" class="modal-content"><?=csrf_input()?><input type="hidden" name="action" value="save_activity"><div class="modal-header"><h2 class="modal-title fs-5">Nova atividade</h2><button class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body row g-3"><label class="form-label">Tipo<select class="form-select" name="type"><?php foreach(['CALL','EMAIL','MEETING','TASK','FOLLOW_UP','QUOTE','NOTE','OTHER'] as $t):?><option><?=$t?></option><?php endforeach;?></select></label><label class="form-label">Título<input class="form-control" name="title" required></label><label class="form-label">Descrição<textarea class="form-control" name="description"></textarea></label><label class="form-label">Prazo<input class="form-control" type="datetime-local" name="due_datetime"></label><label class="form-label">Prioridade<select class="form-select" name="priority"><option>LOW</option><option selected>MEDIUM</option><option>HIGH</option></select></label></div><div class="modal-footer"><button class="btn btn-primary">Guardar</button></div></form></div></div>
 <script src="assets/crm.js?v=<?=h((string)(@filemtime(__DIR__.'/assets/crm.js')?:'1'))?>"></script>

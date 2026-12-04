@@ -8,11 +8,29 @@ function crm_table_exists(PDO $pdo, string $table): bool
     return (bool) $stmt->fetchColumn();
 }
 
+function crm_schema_is_current(PDO $pdo): bool
+{
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            if (!crm_table_exists($pdo, 'crm_settings')) {
+                return false;
+            }
+            $version = $pdo->query("SELECT value FROM crm_settings WHERE key='_schema_version'")->fetchColumn();
+            return (string)$version === '1';
+        } catch (PDOException $e) {
+            // PHP 7.0 PDO may need to prepare the query again after concurrent DDL.
+            if ($attempt >= 1 || (int)($e->errorInfo[1] ?? 0) !== 17) {
+                throw $e;
+            }
+        }
+    }
+}
+
 function crm_run_migrations(PDO $pdo)
 {
-    static $ran = false;
-    if ($ran) return;
-    $ran = true;
+    if (crm_schema_is_current($pdo)) {
+        return;
+    }
     $sql = [
         'CREATE TABLE IF NOT EXISTS crm_user_settings (user_id INTEGER PRIMARY KEY, leads_visibility TEXT NOT NULL DEFAULT "private" CHECK(leads_visibility IN ("private","shared")), projects_visibility TEXT NOT NULL DEFAULT "private" CHECK(projects_visibility IN ("private","shared")), updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)',
         'CREATE TABLE IF NOT EXISTS crm_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_by INTEGER, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(updated_by) REFERENCES users(id) ON DELETE SET NULL)',
@@ -24,8 +42,15 @@ function crm_run_migrations(PDO $pdo)
         'CREATE TABLE IF NOT EXISTS crm_activities (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL CHECK(type IN ("CALL","EMAIL","MEETING","TASK","FOLLOW_UP","QUOTE","NOTE","OTHER")), title TEXT NOT NULL, description TEXT, assigned_to INTEGER NOT NULL, created_by INTEGER NOT NULL, related_type TEXT, related_id INTEGER, start_datetime TEXT, due_datetime TEXT, completed_at DATETIME, status TEXT NOT NULL DEFAULT "PENDING", priority TEXT NOT NULL DEFAULT "MEDIUM", reminder_datetime TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(assigned_to) REFERENCES users(id), FOREIGN KEY(created_by) REFERENCES users(id))',
         'CREATE TABLE IF NOT EXISTS crm_timeline (id INTEGER PRIMARY KEY AUTOINCREMENT, related_type TEXT NOT NULL, related_id INTEGER NOT NULL, event_type TEXT NOT NULL, title TEXT NOT NULL, description TEXT, actor_id INTEGER, occurred_at DATETIME DEFAULT CURRENT_TIMESTAMP, metadata_json TEXT, FOREIGN KEY(actor_id) REFERENCES users(id) ON DELETE SET NULL)'
     ];
-    $pdo->beginTransaction();
+    // Reserve the writer lock before reading inside the transaction so SQLite
+    // can honour busy_timeout when another connection is writing.
+    $pdo->exec('BEGIN IMMEDIATE');
     try {
+        // Another request may have finished the migration while we waited.
+        if (crm_schema_is_current($pdo)) {
+            $pdo->exec('COMMIT');
+            return;
+        }
         foreach ($sql as $statement) $pdo->exec($statement);
         foreach (['crm_stale_lead_days'=>'15','crm_risk_attention_ratio'=>'1.5','crm_risk_high_ratio'=>'2.2'] as $key=>$value) {
             $stmt=$pdo->prepare('INSERT OR IGNORE INTO crm_settings(key,value) VALUES (?,?)'); $stmt->execute([$key,$value]);
@@ -37,6 +62,10 @@ function crm_run_migrations(PDO $pdo)
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_leads_owner ON crm_leads(assigned_to,created_by,visibility)');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_activities_day ON crm_activities(assigned_to,status,due_datetime)');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_opportunities_stage ON crm_opportunities(stage,assigned_to)');
-        $pdo->commit();
-    } catch (Throwable $e) { $pdo->rollBack(); throw $e; }
+        $pdo->exec("INSERT OR REPLACE INTO crm_settings(key,value) VALUES ('_schema_version','1')");
+        $pdo->exec('COMMIT');
+    } catch (Throwable $e) {
+        $pdo->exec('ROLLBACK');
+        throw $e;
+    }
 }
