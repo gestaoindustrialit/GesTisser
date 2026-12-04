@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__.'/CrmCommercialProfile.php';
+
 final class CrmContactImport
 {
     const MAX_BYTES = 1048576;
@@ -21,7 +23,44 @@ final class CrmContactImport
         'Observações' => 'notas',
     ];
 
-    public static function read(string $path, string $extension = 'csv'): array
+    public static function template(string $view): array
+    {
+        $columns = self::TEMPLATE_COLUMNS + ['Departamento' => 'departamento'];
+        if ($view === 'customers') {
+            $columns = ['Empresa' => 'empresa', 'País' => 'pais'];
+        } elseif ($view === 'leads') {
+            $columns = [
+                'Empresa' => 'empresa', 'Nome' => 'nome', 'Email' => 'email', 'Telefone' => 'telefone',
+                'Telemóvel' => 'telemovel', 'País' => 'pais', 'NIF' => 'tax_number', 'Distrito' => 'district',
+                'Origem' => 'source', 'Segmento' => 'segment', 'Potencial' => 'potential',
+                'Prioridade' => 'priority', 'Valor estimado' => 'estimated_value', 'Probabilidade' => 'probability',
+                'Decisão prevista' => 'expected_decision_date', 'Observações' => 'notas',
+            ];
+        }
+        return $columns + array_flip(CrmCommercialProfile::FIELDS);
+    }
+
+    public static function sendCsv(string $filename, array $columns, array $records = [])
+    {
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="'.$filename.'"');
+        header('Cache-Control: no-store');
+        $stream = fopen('php://output', 'wb');
+        fwrite($stream, "\xEF\xBB\xBF");
+        fputcsv($stream, array_keys($columns), ';');
+        foreach ($records as $record) {
+            $row = [];
+            foreach ($columns as $key) {
+                $value = (string)($record[$key] ?? '');
+                // Prevent spreadsheet formula evaluation, including values starting with a tab or line break.
+                $row[] = preg_match('/^(?:[\t\r\n]|[ \t]*[=+@-])/', $value) ? "'".$value : $value;
+            }
+            fputcsv($stream, $row, ';');
+        }
+        fclose($stream);
+    }
+
+    public static function read(string $path, string $extension = 'csv', string $view = 'contacts'): array
     {
         if ($extension === 'xlsx') {
             return self::readXlsx($path);
@@ -45,6 +84,16 @@ final class CrmContactImport
             foreach ([';', ',', "\t"] as $delimiter) {
                 rewind($stream);
                 $headers = array_map(function ($value) { return trim((string)$value); }, fgetcsv($stream, 0, $delimiter) ?: []);
+                $template = self::template($view);
+                $required = $view === 'contacts' ? array_keys(self::TEMPLATE_COLUMNS) : ['Empresa'];
+                if (!array_diff($required, $headers) && !array_diff($headers, array_keys($template))
+                    && count($headers) === count(array_unique($headers))) {
+                    $fields = array_map(function ($header) use ($template) { return $template[$header]; }, $headers);
+                    return self::readRows($stream, $delimiter, $fields, true, $view);
+                }
+                if ($view !== 'contacts') {
+                    continue;
+                }
                 if ($headers === array_keys(self::TEMPLATE_COLUMNS)) {
                     return self::readRows($stream, $delimiter, array_values(self::TEMPLATE_COLUMNS), true);
                 }
@@ -109,7 +158,7 @@ final class CrmContactImport
         return self::requireContacts($contacts);
     }
 
-    private static function readRows($stream, string $delimiter, array $headers, bool $isProspecting = false): array
+    private static function readRows($stream, string $delimiter, array $headers, bool $isProspecting = false, string $view = 'contacts'): array
     {
         $contacts = [];
         $record = 1;
@@ -122,7 +171,23 @@ final class CrmContactImport
             if (count($row) !== count($headers)) {
                 throw new InvalidArgumentException("Registo $record — confirme o número de colunas.");
             }
-            self::addContact($contacts, array_combine($headers, $row), $record, $isProspecting);
+            $contact = array_combine($headers, $row);
+            foreach ($contact as &$value) {
+                if (preg_match("/^'(?:[\t\r\n]|[ \t]*[=+@-])/", $value)) {
+                    $value = substr($value, 1);
+                }
+            }
+            unset($value);
+            try {
+                $contact = CrmCommercialProfile::values($contact) + $contact;
+            } catch (InvalidArgumentException $exception) {
+                throw new InvalidArgumentException("Registo $record — ".$exception->getMessage(), 0, $exception);
+            }
+            if ($view !== 'contacts' && ($contact['empresa'] ?? '') === '') {
+                throw new InvalidArgumentException("Registo $record — indique a empresa.");
+            }
+            $contact += ['empresa'=>'', 'nome'=>'', 'cargo'=>'', 'email'=>'', 'telefone'=>'', 'telemovel'=>'', 'notas'=>''];
+            self::addContact($contacts, $contact, $record, $isProspecting);
         }
         return self::requireContacts($contacts);
     }

@@ -107,3 +107,45 @@ if ($card['card_address'] !== 'Rua do Cartão' || $card['job_title'] !== 'Direç
     throw new RuntimeException('Os campos do cartão devem ser preservados.');
 }
 echo "OK CRM: modelo de prospeção e morada do cartão\n";
+
+$columns = CrmContactImport::template('contacts');
+$csvRow = function (array $columns, array $values): string {
+    return implode(';', array_keys($columns))."\n".
+        implode(';', array_map(function ($key) use ($values) { return $values[$key] ?? ''; }, $columns))."\n";
+};
+$profile = [
+    'empresa'=>'Indústria Têxtil', 'pais'=>'Portugal', 'sector'=>'Têxtil', 'locality'=>'Braga', 'website'=>'https://example.invalid',
+    'turnover_meur'=>'2,75', 'commercial_owner'=>'Equipa Norte', 'interest_sr'=>'Sim', 'interest_bb'=>'NAO',
+    'interest_bopp'=>'Desconhecido', 'commercial_zone'=>'Norte', 'commercial_zone_description'=>'Minho', 'last_visit_date'=>'15/11/2026',
+];
+$first = crm_test_contacts_csv($csvRow($columns, $profile + ['nome'=>'Primeiro', 'email'=>'primeiro@example.invalid']));
+$second = crm_test_contacts_csv($csvRow($columns, ['empresa'=>' indústria  têxtil ', 'nome'=>'Segundo', 'email'=>'segundo@example.invalid']));
+$service->importContacts(array_merge($first, $second));
+$companies = $service->companies(['q'=>'Têxtil', 'interest_bb'=>'Não', 'last_visit_date'=>'2026-11-01', 'turnover_meur'=>'2,7']);
+if (count($companies) !== 1 || count($service->contacts('', 0, '', '', [], 0, (int)$companies[0]['id'])) !== 2
+    || $companies[0]['last_visit_date'] !== '2026-11-15' || $companies[0]['commercial_zone_description'] !== 'Minho') {
+    throw new RuntimeException('O perfil comercial e a associação de vários contactos à mesma empresa devem ser preservados.');
+}
+$exported = $service->commercialExport('contacts', ['interest_sr'=>'Sim', 'q'=>'segundo']);
+if (count($exported) !== 1 || $exported[0]['commercial_owner'] !== 'Equipa Norte' || (float)$exported[0]['turnover_meur'] !== 2.75) {
+    throw new RuntimeException('A exportação de contactos deve incluir o perfil comercial da empresa e os filtros.');
+}
+foreach ([['interest_sr'=>'Talvez'], ['last_visit_date'=>'31/02/2026'], ['turnover_meur'=>'-10']] as $invalid) {
+    try {
+        crm_test_contacts_csv($csvRow($columns, $invalid + $profile));
+        throw new RuntimeException('O importador aceitou um valor comercial inválido.');
+    } catch (InvalidArgumentException $expected) {
+        if (strpos($expected->getMessage(), 'Registo 2') === false) throw $expected;
+    }
+}
+$lead = $service->saveLead(['company'=>'Lead CRM', 'company_id'=>(int)$companies[0]['id'], 'locality'=>'Braga', 'interest_sr'=>'Sim']);
+$service->saveLead(['interest_sr'=>'Não', 'last_visit_date'=>'01/12/2026'], $lead);
+if (count($service->leads(['interest_sr'=>'Não'], $lead)) !== 1 || $bruno->leads([], $lead)
+    || $service->leads([], $lead)[0]['locality'] !== 'Braga') {
+    throw new RuntimeException('A edição e os filtros devem preservar dados e a privacidade do lead.');
+}
+crm_run_migrations($pdo);
+if (count($service->contacts('', 0, '', '', [], 0, (int)$companies[0]['id'])) !== 2) {
+    throw new RuntimeException('A migração não é repetível.');
+}
+echo "OK CRM: perfil comercial, filtros, associação, validação CSV e edição de leads\n";
