@@ -20,20 +20,21 @@ if ($view === 'contacts') {
     if ($downloadTemplate) {
         header('Content-Type: text/csv; charset=UTF-8');
         header('Content-Disposition: attachment; filename="modelo_contactos_crm.csv"');
-        echo "\xEF\xBB\xBF".implode(';', CrmContactImport::HEADERS)."\r\n";
+        echo "\xEF\xBB\xBF".implode(';', array_keys(CrmContactImport::TEMPLATE_COLUMNS))."\r\n";
         exit;
     }
     if ($importContacts) {
         validate_csrf_or_abort();
         try {
             $file = $_FILES['contacts_file'] ?? [];
+            $extension = strtolower(pathinfo($file['name'] ?? '', PATHINFO_EXTENSION));
             if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK ||
                 $file['size'] > CrmContactImport::MAX_BYTES ||
-                strtolower(pathinfo($file['name'], PATHINFO_EXTENSION)) !== 'csv' ||
+                !in_array($extension, ['csv', 'xlsx'], true) ||
                 !is_uploaded_file($file['tmp_name'])) {
-                throw new InvalidArgumentException('Selecione um ficheiro CSV até 1 MB.');
+                throw new InvalidArgumentException('Selecione um ficheiro Excel (.xlsx) ou CSV até 1 MB.');
             }
-            $result = $crm->importContacts(CrmContactImport::read($file['tmp_name']));
+            $result = $crm->importContacts(CrmContactImport::read($file['tmp_name'], $extension));
             $_SESSION['crm_contacts_import_result'] = $result;
             header('Location: crm.php?view=contacts', true, 303);
             exit;

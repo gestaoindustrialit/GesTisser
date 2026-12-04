@@ -91,3 +91,19 @@ if (count($erpContacts) !== 1 || $erpContacts[0]['company_country'] !== 'Espanha
     throw new RuntimeException('O país do cliente ERP associado não está disponível.');
 }
 echo "OK CRM: modelo anterior, setor, país, filiais e filtros combinados\n";
+
+$prospecting = crm_test_contacts_csv(
+    implode(';', array_keys(CrmContactImport::TEMPLATE_COLUMNS))."\n"
+    ."Empresa Modelo;Contacto Modelo;Direção;;+351 210 000 000;modelo@example.com;Rua do Cartão;Portugal;Observação\n"
+    .";;;;;email-isolado@example.com;;;\n"
+    ."Empresa Modelo;Contacto sem canais;;;;;;;\n"
+);
+if ($service->importContacts($prospecting) !== ['imported' => 3, 'duplicates' => 0]
+    || $service->importContacts($prospecting) !== ['imported' => 0, 'duplicates' => 3]) {
+    throw new RuntimeException('O modelo de prospeção deve aceitar contactos incompletos e evitar duplicados.');
+}
+$card = $service->contacts('modelo@example.com', 1)[0];
+if ($card['card_address'] !== 'Rua do Cartão' || $card['job_title'] !== 'Direção' || $card['notes'] !== 'Observação') {
+    throw new RuntimeException('Os campos do cartão devem ser preservados.');
+}
+echo "OK CRM: modelo de prospeção e morada do cartão\n";

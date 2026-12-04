@@ -45,8 +45,8 @@ class CrmService
             throw new InvalidArgumentException('Não tem permissão para importar contactos.');
         }
         $insert = $this->pdo->prepare(
-            'INSERT INTO crm_contacts (name, company, job_title, department, email, phone, mobile, notes, sector, country, created_by)
-             SELECT :name, :company, :job, :department, :email, :phone, :mobile, :notes, :sector, :country, :user
+            'INSERT INTO crm_contacts (name, company, job_title, department, email, phone, mobile, notes, sector, country, card_address, created_by)
+             SELECT :name, :company, :job, :department, :email, :phone, :mobile, :notes, :sector, :country, :address, :user
              WHERE NOT EXISTS (
                  SELECT 1 FROM crm_contacts
                  WHERE lead_id IS NULL AND customer_id IS NULL
@@ -72,6 +72,7 @@ class CrmService
                     'notes' => $contact['notas'],
                     'sector' => $contact['setor'] ?? '',
                     'country' => $contact['pais'] ?? '',
+                    'address' => $contact['morada'] ?? '',
                     'user' => (int)$this->user['id'],
                 ]);
                 $imported += $insert->rowCount();

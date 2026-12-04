@@ -39,7 +39,7 @@ function crm_run_migrations(PDO $pdo)
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_opportunities_stage ON crm_opportunities(stage,assigned_to)');
         $contactColumns = $pdo->query('PRAGMA table_info(crm_contacts)')->fetchAll(PDO::FETCH_ASSOC);
         $contactColumns = array_column($contactColumns, 'name');
-        foreach (['company', 'sector', 'country'] as $column) {
+        foreach (['company', 'sector', 'country', 'card_address'] as $column) {
             if (!in_array($column, $contactColumns, true)) {
                 $pdo->exec('ALTER TABLE crm_contacts ADD COLUMN '.$column.' TEXT');
             }

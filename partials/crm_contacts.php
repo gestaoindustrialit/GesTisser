@@ -1,7 +1,7 @@
 <?php if ($canImportContacts): ?>
 <section class="crm-panel crm-contacts-panel" aria-labelledby="crm-import-title">
     <h3 id="crm-import-title">Importar contactos</h3>
-    <p>Descarregue o modelo, preencha um contacto por linha e guarde o ficheiro em CSV. Indique o nome e pelo menos um email, telefone ou telemóvel. Em País, indique o país da filial ou unidade comercial do contacto.</p>
+    <p>Carregue o Excel com a folha Contactos ou utilize o modelo CSV. Preencha um contacto por linha e indique pelo menos um nome, empresa, email, telefone ou telemóvel.</p>
     <a class="btn btn-outline-primary crm-contact-control" href="crm.php?view=contacts&amp;download=template">
         <i class="bi bi-download" aria-hidden="true"></i> Descarregar modelo CSV
     </a>
@@ -11,8 +11,8 @@
         <div>
             <label class="form-label fw-semibold" for="crm-contacts-file">Ficheiro preenchido</label>
             <input class="form-control crm-contact-control" id="crm-contacts-file" type="file" name="contacts_file"
-                   accept=".csv,text/csv" aria-describedby="crm-contacts-file-help" required>
-            <div class="form-text" id="crm-contacts-file-help">CSV até 1 MB e 1 000 contactos por ficheiro.</div>
+                   accept=".xlsx,.csv" aria-describedby="crm-contacts-file-help" required>
+            <div class="form-text" id="crm-contacts-file-help">Excel ou CSV até 1 MB e 1 000 contactos por ficheiro.</div>
         </div>
         <button class="btn btn-primary crm-contact-control" type="submit">
             <i class="bi bi-upload" aria-hidden="true"></i> Importar contactos
@@ -45,13 +45,18 @@
     <div class="crm-contacts-grid">
         <?php foreach (array_slice($contacts, 0, 25) as $contact): ?>
         <article class="crm-contact-card">
-            <h4><?=h($contact['name'])?></h4>
-            <?php $details = array_filter([$contact['company_name'], $contact['job_title'], $contact['department']]); ?>
+            <?php
+            $title = $contact['name'] ?: ($contact['company_name'] ?: ($contact['email'] ?: ($contact['mobile'] ?: $contact['phone'])));
+            $company = $contact['company_name'] === $title ? '' : $contact['company_name'];
+            $details = array_filter([$company, $contact['job_title'], $contact['department']]);
+            ?>
+            <h4><?=h((string)$title)?></h4>
             <?php if ($details): ?><p><?=h(implode(' · ', $details))?></p><?php endif; ?>
-            <?php if ($contact['sector'] || $contact['company_country']): ?>
+            <?php if ($contact['sector'] || $contact['company_country'] || $contact['card_address']): ?>
                 <dl class="crm-contact-company-details">
                     <?php if ($contact['sector']): ?><div><dt>Setor</dt><dd><?=h($contact['sector'])?></dd></div><?php endif; ?>
                     <?php if ($contact['company_country']): ?><div><dt>País</dt><dd><?=h($contact['company_country'])?></dd></div><?php endif; ?>
+                    <?php if ($contact['card_address']): ?><div><dt>Morada</dt><dd><?=h($contact['card_address'])?></dd></div><?php endif; ?>
                 </dl>
             <?php endif; ?>
             <div class="crm-contact-links">
