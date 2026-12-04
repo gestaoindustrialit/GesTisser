@@ -37,6 +37,17 @@ function crm_run_migrations(PDO $pdo)
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_leads_owner ON crm_leads(assigned_to,created_by,visibility)');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_activities_day ON crm_activities(assigned_to,status,due_datetime)');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_opportunities_stage ON crm_opportunities(stage,assigned_to)');
+        $contactColumns = $pdo->query('PRAGMA table_info(crm_contacts)')->fetchAll(PDO::FETCH_ASSOC);
+        $contactColumns = array_column($contactColumns, 'name');
+        foreach (['company', 'sector', 'country'] as $column) {
+            if (!in_array($column, $contactColumns, true)) {
+                $pdo->exec('ALTER TABLE crm_contacts ADD COLUMN '.$column.' TEXT');
+            }
+        }
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_standalone_contact_email ON crm_contacts(lower(trim(email))) WHERE lead_id IS NULL AND customer_id IS NULL');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_leads_owner ON crm_leads(assigned_to,created_by,visibility)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_activities_day ON crm_activities(assigned_to,status,due_datetime)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_opportunities_stage ON crm_opportunities(stage,assigned_to)');
         $pdo->commit();
     } catch (Throwable $e) { $pdo->rollBack(); throw $e; }
 }

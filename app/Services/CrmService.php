@@ -13,6 +13,77 @@ class CrmService
         return ['('.$alias.'.visibility="shared" OR '.$alias.'.created_by=? OR '.$alias.'.assigned_to=?)',[(int)$this->user['id'],(int)$this->user['id']]];
     }
     public function leads(): array { list($w,$p)=$this->visibilitySql(); $s=$this->pdo->prepare('SELECT l.*,u.name assigned_name FROM crm_leads l LEFT JOIN users u ON u.id=l.assigned_to WHERE '.$w.' ORDER BY l.updated_at DESC');$s->execute($p);return $s->fetchAll(); }
+    public function canManage(): bool
+    {
+        return $this->canView() && ($this->isAdmin() || gt_erp_user_can($this->pdo, $this->user, 'crm.manage'));
+    }
+
+    public function contacts(string $search, int $page, string $sector = '', string $country = ''): array
+    {
+        list($visibility, $parameters) = $this->visibilitySql();
+        $countrySql = "COALESCE(NULLIF(trim(c.country), ''), NULLIF(trim(l.country), ''), trim(customer.country))";
+        $query = $this->pdo->prepare(
+            'SELECT c.*, COALESCE(c.company, customer.name, l.company) AS company_name, '.$countrySql.' AS company_country
+             FROM crm_contacts c
+             LEFT JOIN crm_leads l ON l.id = c.lead_id
+             LEFT JOIN erp_customers customer ON customer.id = c.customer_id
+             WHERE (c.lead_id IS NULL OR ' . $visibility . ')
+               AND (? = \'\' OR instr(lower(c.name), lower(?)) > 0
+                    OR instr(lower(COALESCE(c.company, customer.name, l.company)), lower(?)) > 0
+                    OR instr(lower(c.email), lower(?)) > 0)
+               AND (? = \'\' OR instr(lower(c.sector), lower(?)) > 0)
+               AND (? = \'\' OR instr(lower('.$countrySql.'), lower(?)) > 0)
+             ORDER BY c.id DESC LIMIT 26 OFFSET ' . (($page - 1) * 25)
+        );
+        $query->execute(array_merge($parameters, [$search, $search, $search, $search, $sector, $sector, $country, $country]));
+        return $query->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function importContacts(array $contacts): array
+    {
+        if (!$this->canManage()) {
+            throw new InvalidArgumentException('Não tem permissão para importar contactos.');
+        }
+        $insert = $this->pdo->prepare(
+            'INSERT INTO crm_contacts (name, company, job_title, department, email, phone, mobile, notes, sector, country, created_by)
+             SELECT :name, :company, :job, :department, :email, :phone, :mobile, :notes, :sector, :country, :user
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM crm_contacts
+                 WHERE lead_id IS NULL AND customer_id IS NULL
+                   AND (:country = \'\' OR COALESCE(trim(country), \'\') = :country COLLATE NOCASE)
+                   AND ((:email <> \'\' AND lower(trim(email)) = lower(:email))
+                    OR (:email = \'\' AND COALESCE(email, \'\') = \'\'
+                        AND name = :name COLLATE NOCASE AND COALESCE(company, \'\') = :company COLLATE NOCASE
+                        AND COALESCE(phone, \'\') = :phone AND COALESCE(mobile, \'\') = :mobile))
+             )'
+        );
+        $imported = 0;
+        $this->pdo->beginTransaction();
+        try {
+            foreach ($contacts as $contact) {
+                $insert->execute([
+                    'name' => $contact['nome'],
+                    'company' => $contact['empresa'],
+                    'job' => $contact['cargo'],
+                    'department' => $contact['departamento'],
+                    'email' => $contact['email'],
+                    'phone' => $contact['telefone'],
+                    'mobile' => $contact['telemovel'],
+                    'notes' => $contact['notas'],
+                    'sector' => $contact['setor'] ?? '',
+                    'country' => $contact['pais'] ?? '',
+                    'user' => (int)$this->user['id'],
+                ]);
+                $imported += $insert->rowCount();
+            }
+            $this->pdo->commit();
+        } catch (Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
+        }
+        return ['imported' => $imported, 'duplicates' => count($contacts) - $imported];
+    }
+
     public function dashboard(): array {
         list($w,$p)=$this->visibilitySql('l'); $stale=(int)$this->pdo->query("SELECT value FROM crm_settings WHERE key='crm_stale_lead_days'")->fetchColumn();
         $q=$this->pdo->prepare('SELECT COUNT(*) total, SUM(CASE WHEN status NOT IN ("WON","LOST","CONVERTED") THEN 1 ELSE 0 END) active, SUM(CASE WHEN date(created_at)>=date("now","start of month") THEN 1 ELSE 0 END) new_month, SUM(CASE WHEN status NOT IN ("WON","LOST","CONVERTED") AND julianday("now")-julianday(COALESCE(last_activity_at,created_at))>=? THEN 1 ELSE 0 END) stale FROM crm_leads l WHERE '.$w);$q->execute(array_merge([$stale],$p));$leads=$q->fetch();

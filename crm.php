@@ -8,7 +8,54 @@ gt_erp_run_phase1_migrations($pdo); crm_run_migrations($pdo);
 $user=current_user($pdo)?:[];$crm=new CrmService($pdo,$user);
 if((int)($user['crm_enabled']??1)!==1||(int)($user['pin_only_login']??0)===1||!$crm->canView()){http_response_code(403);exit('O módulo de CRM não está ativo para este utilizador.');}
 $view=(string)($_GET['view']??'dashboard');$notice='';$error='';
-if($_SERVER['REQUEST_METHOD']==='POST'&&validate_csrf_or_abort(false)){
+if ($view === 'contacts') {
+    require_once __DIR__.'/app/Services/CrmContactImport.php';
+    $canImportContacts = $crm->canManage();
+    $downloadTemplate = $_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['download'] ?? '') === 'template';
+    $importContacts = $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'import_contacts';
+    if (($downloadTemplate || $importContacts) && !$canImportContacts) {
+        http_response_code(403);
+        exit('Não tem permissão para importar contactos.');
+    }
+    if ($downloadTemplate) {
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="modelo_contactos_crm.csv"');
+        echo "\xEF\xBB\xBF".implode(';', CrmContactImport::HEADERS)."\r\n";
+        exit;
+    }
+    if ($importContacts) {
+        validate_csrf_or_abort();
+        try {
+            $file = $_FILES['contacts_file'] ?? [];
+            if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK ||
+                $file['size'] > CrmContactImport::MAX_BYTES ||
+                strtolower(pathinfo($file['name'], PATHINFO_EXTENSION)) !== 'csv' ||
+                !is_uploaded_file($file['tmp_name'])) {
+                throw new InvalidArgumentException('Selecione um ficheiro CSV até 1 MB.');
+            }
+            $result = $crm->importContacts(CrmContactImport::read($file['tmp_name']));
+            $_SESSION['crm_contacts_import_result'] = $result;
+            header('Location: crm.php?view=contacts', true, 303);
+            exit;
+        } catch (InvalidArgumentException $exception) {
+            $error = $exception->getMessage();
+        } catch (Throwable $exception) {
+            error_log('CRM contact import: '.$exception->getMessage());
+            $error = 'Não foi possível concluir a importação. Tente novamente.';
+        }
+    }
+    if (isset($_SESSION['crm_contacts_import_result'])) {
+        $result = $_SESSION['crm_contacts_import_result'];
+        unset($_SESSION['crm_contacts_import_result']);
+        $notice = sprintf('Contactos importados: %d. Duplicados ignorados: %d.', $result['imported'], $result['duplicates']);
+    }
+    $contactSearch = trim(is_string($_GET['q'] ?? null) ? $_GET['q'] : '');
+    $contactPage = max(1, min(1000000, (int)($_GET['page'] ?? 1)));
+    $contactSector = trim(is_string($_GET['sector'] ?? null) ? $_GET['sector'] : '');
+    $contactCountry = trim(is_string($_GET['country'] ?? null) ? $_GET['country'] : '');
+    $contacts = $crm->contacts($contactSearch, $contactPage, $contactSector, $contactCountry);
+}
+if(empty($importContacts)&&$_SERVER['REQUEST_METHOD']==='POST'&&validate_csrf_or_abort(false)){
  try{$action=(string)($_POST['action']??'');if($action==='save_lead'){$id=$crm->saveLead($_POST);header('Location: crm.php?view=leads&created='.$id);exit;}if($action==='save_activity'){$crm->saveActivity($_POST);$notice='Atividade criada.';}if($action==='complete_activity'){$pdo->prepare('UPDATE crm_activities SET status="COMPLETED",completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND (assigned_to=? OR ?=1)')->execute([(int)$_POST['id'],(int)$user['id'],$crm->isAdmin()?1:0]);$notice='Atividade concluída.';}if($action==='move_opportunity'){$crm->moveOpportunity((int)$_POST['id'],(string)$_POST['stage']);if(($_SERVER['HTTP_ACCEPT']??'')==='application/json'){header('Content-Type: application/json');echo json_encode(['ok'=>true]);exit;}$notice='Pipeline atualizado.';}}
  catch(Throwable $e){$error=$e->getMessage();if(($_SERVER['HTTP_ACCEPT']??'')==='application/json'){http_response_code(422);header('Content-Type: application/json');echo json_encode(['ok'=>false,'error'=>$error]);exit;}}
 }
@@ -38,6 +85,7 @@ $money=function($v){return number_format((float)$v,0,',','.').' €';};
 <div class="crm-kanban" data-crm-kanban><?php foreach(['NEW'=>'Novo','CONTACTED'=>'Contactado','QUALIFIED'=>'Qualificado','PROPOSAL'=>'Proposta','NEGOTIATION'=>'Negociação','WON'=>'Ganho','LOST'=>'Perdido'] as $stage=>$label):?><section class="crm-column" data-stage="<?=$stage?>"><header><span><?=$label?></span><b><?=count(array_filter($opportunities,function($o)use($stage){return $o['stage']===$stage;}))?></b></header><div class="crm-dropzone"><?php foreach($opportunities as $o):if($o['stage']!==$stage)continue;?><article class="crm-deal" draggable="true" data-id="<?=$o['id']?>"><small><?=h($o['company_name'])?></small><h4><?=h($o['title'])?></h4><strong><?=$money($o['estimated_value'])?></strong><div class="progress"><span style="width:<?=$o['probability']?>%"></span></div><footer><span><?=$o['probability']?>%</span><span><i class="bi bi-person"></i> <?=h($o['assigned_name'])?></span></footer></article><?php endforeach;?></div></section><?php endforeach;?></div>
 <?php elseif($view==='customers'):?>
 <section class="crm-panel"><header><div><small>ERP + CRM</small><h3>Clientes 360º</h3></div></header><div class="crm-customer-grid"><?php foreach($customers as $c):?><a class="crm-customer" href="crm.php?view=customer&id=<?=$c['id']?>"><span class="crm-avatar"><?=h(strtoupper(substr($c['name'],0,2)))?></span><div><h4><?=h($c['name'])?></h4><p><?=h($c['city'].' · '.$c['tax_number'])?></p><div><span><b><?=$money($c['commercial_value'])?></b> volume ERP</span><span><b><?=$c['order_count']?></b> encomendas</span><span><b><?=h($c['last_order']?date('d/m/Y',strtotime($c['last_order'])):'—')?></b> última compra</span></div></div><i class="bi bi-chevron-right"></i></a><?php endforeach;?></div></section>
+<?php elseif($view==='contacts'): require __DIR__.'/partials/crm_contacts.php'; ?>
 <?php else:?>
 <section class="crm-panel crm-empty-state"><i class="bi bi-cone-striped"></i><h3><?=h(str_replace('CRM · ','',$pageTitle))?></h3><p>Esta área partilha o modelo central do CRM e está pronta para evolução sem duplicar dados do ERP.</p><a class="btn btn-primary" href="crm.php">Voltar ao dashboard</a></section>
 <?php endif;?>
