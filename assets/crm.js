@@ -24,6 +24,20 @@
       });
     }
   }
+  document.querySelectorAll('.crm-contact-notes-panel').forEach(function (details) {
+    details.addEventListener('toggle', function () {
+      if (!details.open) return;
+      var card = details.closest('.crm-contact-card');
+      var notes = details.querySelector('.crm-contact-notes');
+      var notesBounds = notes.getBoundingClientRect();
+      var lineHeight = parseFloat(window.getComputedStyle(notes).lineHeight);
+      var previewBottom = notesBounds.top + Math.min(notesBounds.height, lineHeight * 2);
+      var cardBottom = card.getBoundingClientRect().top + card.clientTop + card.clientHeight;
+      if (previewBottom > cardBottom) {
+        card.scrollTop += Math.ceil(previewBottom - cardBottom) + 4;
+      }
+    });
+  });
   var dragged = null;
   document.querySelectorAll('.crm-deal').forEach(function (card) {
     card.addEventListener('dragstart', function () { dragged = card; card.classList.add('is-dragging'); });
