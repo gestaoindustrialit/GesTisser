@@ -74,7 +74,7 @@ if ($requestMethod === 'POST' && validate_csrf_or_abort(false)) {
             exit;
         }
         if ($action === 'save_activity') {
-            $crm->saveActivity($_POST + ['lead_id'=>'']);
+            $crm->saveActivity($_POST + (isset($_POST['lead_id']) ? [] : ['activity_target'=>'']));
             $_SESSION['crm_notice'] = 'Atividade criada.';
             header('Location: crm.php?'.http_build_query(['view'=>$view] + $filters + array_intersect_key($_GET, ['id'=>true, 'page'=>true])), true, 303);
             exit;
@@ -182,7 +182,7 @@ $money=function($v){return number_format((float)$v,0,',','.').' €';};
 </section>
 <div class="crm-grid"><section class="crm-panel"><header><div><small>AGENDA COMERCIAL</small><h3>O que precisa da sua atenção</h3></div><a href="crm.php?view=day">Ver Meu Dia</a></header><?php foreach(array_slice($activities,0,6) as $a):?><div class="crm-agenda-row <?=empty($a['completed_at'])&&$a['due_datetime']<date('Y-m-d H:i:s')?'is-overdue':''?>"><time><?=h($a['due_datetime']?date('H:i',strtotime($a['due_datetime'])):'—')?></time><i class="bi bi-<?=($a['type']==='CALL'?'telephone':($a['type']==='MEETING'?'people':'check2-circle'))?>"></i><div><strong><?=h($a['title'])?></strong><small><?=h($a['type'])?> · <?=h((string)$a['due_datetime'])?></small></div></div><?php endforeach;if(!$activities):?><div class="crm-empty">Sem atividades. Crie o primeiro contacto comercial.</div><?php endif;?></section><section class="crm-panel"><header><div><small>FORECAST</small><h3>Previsão ponderada</h3></div></header><div class="crm-forecast"><div><span>Este mês</span><b><?=$money($d['opportunities']['weighted'])?></b></div><div class="crm-donut" style="--value:<?=min(100,(int)($d['opportunities']['pipeline']?($d['opportunities']['weighted']/$d['opportunities']['pipeline']*100):0))?>"><span><?=($d['opportunities']['pipeline']?round($d['opportunities']['weighted']/$d['opportunities']['pipeline']*100):0)?>%</span></div></div><p class="text-muted small">Calculado de forma transparente: valor estimado × probabilidade.</p></section></div>
 <?php elseif(in_array($view,['day','activities','agenda','tasks'],true)):?>
-<section class="crm-panel"><header><div><small>ATRASADO · HOJE · PRÓXIMOS</small><h3>Meu Dia</h3></div><button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#activityModal">Nova atividade</button></header><?php $last='';foreach($activities as $a):$ts=$a['due_datetime']?strtotime($a['due_datetime']):null;$group=$a['completed_at']?'CONCLUÍDO':(!$ts?'SEM DATA':($ts<time()?'ATRASADO':(date('Y-m-d',$ts)===date('Y-m-d')?'HOJE':(date('Y-m-d',$ts)===date('Y-m-d',strtotime('+1 day'))?'AMANHÃ':'ESTA SEMANA'))));if($group!==$last):?><h4 class="crm-group-title"><?=h($group)?></h4><?php $last=$group;endif;?><article class="crm-task"><time><?=h($ts?date('d/m H:i',$ts):'—')?></time><span class="crm-type"><?=h($a['type'])?></span><div><strong><?=h($a['title'])?></strong><p><?=h((string)$a['description'])?></p><?php if ($a['lead_company'] !== null): ?><a href="crm.php?view=lead&amp;id=<?=(int)$a['related_id']?>"><?=h($a['lead_company'])?></a><?php endif; ?></div><?php if(!$a['completed_at']):?><form method="post"><?=csrf_input()?><input type="hidden" name="action" value="complete_activity"><input type="hidden" name="id" value="<?=$a['id']?>"><button class="btn btn-sm btn-outline-success"><i class="bi bi-check2"></i> Concluir</button></form><?php endif;?></article><?php endforeach;?></section>
+<section class="crm-panel"><header><div><small>ATRASADO · HOJE · PRÓXIMOS</small><h3>Meu Dia</h3></div><button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#activityModal">Nova atividade</button></header><?php $last='';foreach($activities as $a):$ts=$a['due_datetime']?strtotime($a['due_datetime']):null;$group=$a['completed_at']?'CONCLUÍDO':(!$ts?'SEM DATA':($ts<time()?'ATRASADO':(date('Y-m-d',$ts)===date('Y-m-d')?'HOJE':(date('Y-m-d',$ts)===date('Y-m-d',strtotime('+1 day'))?'AMANHÃ':'ESTA SEMANA'))));if($group!==$last):?><h4 class="crm-group-title"><?=h($group)?></h4><?php $last=$group;endif;?><article class="crm-task"><time><?=h($ts?date('d/m H:i',$ts):'—')?></time><span class="crm-type"><?=h($a['type'])?></span><div><strong><?=h($a['title'])?></strong><p><?=h((string)$a['description'])?></p><?php if ($a['lead_company'] !== null): ?><a href="crm.php?view=lead&amp;id=<?=(int)$a['related_id']?>"><?=h($a['lead_company'])?></a><?php elseif ($a['contact_name'] !== null): ?><a href="crm.php?view=contact&amp;id=<?=(int)$a['related_id']?>"><?=h($a['contact_name'])?></a><?php endif; ?></div><?php if(!$a['completed_at']):?><form method="post"><?=csrf_input()?><input type="hidden" name="action" value="complete_activity"><input type="hidden" name="id" value="<?=$a['id']?>"><button class="btn btn-sm btn-outline-success"><i class="bi bi-check2"></i> Concluir</button></form><?php endif;?></article><?php endforeach;?></section>
 <?php elseif($view==='leads'): require __DIR__.'/partials/crm_leads.php'; ?>
 <?php elseif(in_array($view, ['lead', 'company', 'customer', 'contact'], true)): require __DIR__.'/partials/crm_record.php'; ?>
 <?php elseif($view==='pipeline'):?>
@@ -209,7 +209,9 @@ $money=function($v){return number_format((float)$v,0,',','.').' €';};
 </div>
 <?php
 $activityInput = $error !== '' && ($_POST['action'] ?? '') === 'save_activity' ? array_filter($_POST, 'is_string') : [];
-$selectedActivityLead = $activityInput['lead_id'] ?? ($view === 'lead' && $detail ? (string)$detail['id'] : '');
+$selectedActivityTarget = $activityInput['activity_target'] ?? (
+    in_array($view, ['lead', 'contact'], true) && isset($detail['id']) ? $view.':'.$detail['id'] : ''
+);
 ?>
 <div class="modal fade" id="activityModal" tabindex="-1" aria-labelledby="crm-activity-title">
     <div class="modal-dialog modal-dialog-scrollable">
@@ -230,13 +232,25 @@ $selectedActivityLead = $activityInput['lead_id'] ?? ($view === 'lead' && $detai
                 </label>
                 <label class="form-label">Título<input class="form-control" name="title" value="<?=h($activityInput['title'] ?? '')?>" required></label>
                 <div>
-                    <label class="form-label" for="crm-activity-lead">Lead <span class="text-muted">(opcional)</span></label>
-                    <select class="form-select" id="crm-activity-lead" name="lead_id" data-search-placeholder="Pesquisar empresa, contacto ou email…">
-                        <option value="">Sem lead associado</option>
+                    <label class="form-label" for="crm-activity-lead">Lead ou contacto <span class="text-muted">(opcional)</span></label>
+                    <select class="form-select" id="crm-activity-lead" name="activity_target" data-search-placeholder="Pesquisar empresa, nome ou email…">
+                        <option value="">Sem associação</option>
                         <?php foreach ($activityLeads as $activityLead): ?>
                             <?php $leadMeta = implode(' · ', array_filter([$activityLead['contact_name'], $activityLead['email']])); ?>
-                            <option value="<?=(int)$activityLead['id']?>" data-title="<?=h($activityLead['company'])?>" data-meta="<?=h($leadMeta)?>"
-                                <?=$selectedActivityLead === (string)$activityLead['id'] ? 'selected' : ''?>><?=h(implode(' · ', array_filter([$activityLead['company'], $leadMeta])))?></option>
+                            <option value="lead:<?=(int)$activityLead['id']?>" data-title="<?=h($activityLead['company'])?>" data-meta="<?=h($leadMeta ? 'Lead · '.$leadMeta : 'Lead')?>"
+                                <?=$selectedActivityTarget === 'lead:'.$activityLead['id'] ? 'selected' : ''?>><?=h(implode(' · ', array_filter([$activityLead['company'], 'Lead', $leadMeta])))?></option>
+                        <?php endforeach; ?>
+                        <?php foreach ($crm->contacts('', 0) as $activityContact): ?>
+                            <?php
+                            $contactTitle = $activityContact['name'] ?: ($activityContact['company_name']
+                                ?: ($activityContact['email'] ?: ($activityContact['mobile'] ?: $activityContact['phone'])));
+                            $contactMeta = implode(' · ', array_filter(['Contacto',
+                                $activityContact['company_name'] === $contactTitle ? '' : $activityContact['company_name'],
+                                $activityContact['email'] === $contactTitle ? '' : $activityContact['email'],
+                            ]));
+                            ?>
+                            <option value="contact:<?=(int)$activityContact['id']?>" data-title="<?=h($contactTitle)?>" data-meta="<?=h($contactMeta)?>"
+                                <?=$selectedActivityTarget === 'contact:'.$activityContact['id'] ? 'selected' : ''?>><?=h(implode(' · ', array_filter([$contactTitle, $contactMeta])))?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>

@@ -406,12 +406,21 @@ class CrmService
     }
     public function activities(): array
     {
-        list($visibility, $parameters) = $this->visibilitySql();
-        $stmt = $this->pdo->prepare("SELECT a.*, u.name creator_name, l.company AS lead_company
+        list($leadVisibility, $leadParameters) = $this->visibilitySql();
+        list($contactVisibility, $contactParameters) = $this->visibilitySql('cl');
+        $stmt = $this->pdo->prepare("SELECT a.*, u.name creator_name, l.company AS lead_company,
+                COALESCE(NULLIF(c.name, ''), co.name, NULLIF(c.company, ''), ec.name, cl.company,
+                    NULLIF(c.email, ''), NULLIF(c.mobile, ''), NULLIF(c.phone, '')) AS contact_name
             FROM crm_activities a LEFT JOIN users u ON u.id = a.created_by
-            LEFT JOIN crm_leads l ON a.related_type = 'lead' AND a.related_id = l.id AND $visibility
+            LEFT JOIN crm_leads l ON a.related_type = 'lead' AND a.related_id = l.id AND $leadVisibility
+            LEFT JOIN crm_contacts c ON a.related_type = 'contact' AND a.related_id = c.id
+                AND (c.lead_id IS NULL OR EXISTS (SELECT 1 FROM crm_leads cl WHERE cl.id = c.lead_id AND $contactVisibility))
+            LEFT JOIN crm_leads cl ON cl.id = c.lead_id
+            LEFT JOIN erp_customers ec ON ec.id = c.customer_id
+            LEFT JOIN crm_companies co ON co.id = COALESCE(c.company_id, cl.company_id)
+                OR (c.company_id IS NULL AND cl.company_id IS NULL AND co.erp_customer_id = c.customer_id)
             WHERE a.assigned_to = ? ORDER BY CASE WHEN a.completed_at IS NULL THEN 0 ELSE 1 END, a.due_datetime");
-        $stmt->execute(array_merge($parameters, [(int)$this->user['id']]));
+        $stmt->execute(array_merge($leadParameters, $contactParameters, [(int)$this->user['id']]));
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
@@ -474,7 +483,15 @@ class CrmService
         $uid = (int)$this->user['id'];
         $relatedType = (string)($input['related_type'] ?? '');
         $relatedId = (int)($input['related_id'] ?? 0) ?: null;
-        if (array_key_exists('lead_id', $input)) {
+        if (array_key_exists('activity_target', $input)) {
+            $target = $input['activity_target'];
+            if ($target !== '' && (!is_string($target) || !preg_match('/^(lead|contact):([1-9][0-9]*)$/D', $target, $match)
+                || !filter_var($match[2], FILTER_VALIDATE_INT))) {
+                throw new InvalidArgumentException('Selecione um lead ou contacto válido.');
+            }
+            $relatedType = $target === '' ? '' : $match[1];
+            $relatedId = $target === '' ? null : (int)$match[2];
+        } elseif (array_key_exists('lead_id', $input)) {
             $lead = $input['lead_id'];
             $relatedId = $lead === '' ? null : filter_var($lead, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
             if ($relatedId === false) {
@@ -484,6 +501,10 @@ class CrmService
         }
         if ($relatedType === 'lead' && (!$relatedId || !$this->leads([], $relatedId))) {
             throw new InvalidArgumentException('O lead selecionado não está disponível.');
+        }
+
+        if ($relatedType === 'contact' && (!$relatedId || !$this->contacts('', 0, '', '', [], $relatedId))) {
+            throw new InvalidArgumentException('O contacto selecionado não está disponível.');
         }
 
         $title = trim((string)$input['title']);

@@ -167,3 +167,17 @@ foreach ([(string)$lead, '999999', 'texto'] as $unavailableLead) {
 }
 if ($bruno->activities()) throw new RuntimeException('Uma atividade inválida foi gravada.');
 echo "OK CRM: atividades com e sem lead e validação de acesso\n";
+
+$contactTarget = $service->saveContact(['name'=>'Empresa ZOO']);
+$linkedContactActivity = $service->saveActivity(['type'=>'CALL', 'title'=>'Telefonar à empresa', 'activity_target'=>'contact:'.$contactTarget]);
+$byId = array_column($service->activities(), null, 'id');
+if ($byId[$linkedContactActivity]['contact_name'] !== 'Empresa ZOO' || $byId[$linkedContactActivity]['related_type'] !== 'contact') {
+    throw new RuntimeException('A atividade deve identificar o contacto selecionado.');
+}
+$pdo->exec("INSERT INTO crm_contacts(name, lead_id) VALUES('Contacto de lead privado', ".(int)$lead.")");
+try {
+    $bruno->saveActivity(['type'=>'CALL', 'title'=>'Sem acesso ao contacto', 'activity_target'=>'contact:'.$pdo->lastInsertId()]);
+    throw new RuntimeException('A atividade aceitou um contacto privado.');
+} catch (InvalidArgumentException $expected) {
+    // O contacto respeita a visibilidade do lead associado.
+}
