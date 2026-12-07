@@ -58,4 +58,6 @@ if (!function_exists('taskforce_start_session')) {
     }
 }
 
-taskforce_start_session();
+if (!defined('GESTISSER_SESSIONLESS')) {
+    taskforce_start_session();
+}

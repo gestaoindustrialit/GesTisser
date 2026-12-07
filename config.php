@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/bootstrap/app.php';
 
-if (session_status() === PHP_SESSION_NONE) {
+if (!defined('GESTISSER_SESSIONLESS') && session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
@@ -115,6 +115,9 @@ if (!defined('TASKFORCE_ERROR_HANDLERS_REGISTERED')) {
 
 $dbFile = __DIR__ . '/database.sqlite';
 if (!extension_loaded('pdo_sqlite')) {
+    if (defined('GESTISSER_SESSIONLESS')) {
+        throw new RuntimeException('A extensão pdo_sqlite não está ativa.');
+    }
     http_response_code(500);
     header('Content-Type: text/html; charset=UTF-8');
     echo '<h1>Erro de configuração</h1>';
@@ -130,6 +133,9 @@ try {
     $pdo->exec('PRAGMA busy_timeout = 5000');
     $pdo->exec('PRAGMA journal_mode = WAL');
 } catch (Throwable $exception) {
+    if (defined('GESTISSER_SESSIONLESS')) {
+        throw $exception;
+    }
     error_log('[GesTisser] Falha ao iniciar base de dados SQLite: ' . $exception->getMessage());
     http_response_code(500);
     header('Content-Type: text/html; charset=UTF-8');
@@ -447,6 +453,7 @@ $pdo->exec(
         monthly_day INTEGER NOT NULL DEFAULT 1,
         selected_user_ids TEXT NOT NULL DEFAULT "",
         last_sent_at DATETIME,
+        schedule_start_at INTEGER NOT NULL DEFAULT 0,
         is_active INTEGER NOT NULL DEFAULT 1,
         created_by INTEGER,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -467,6 +474,10 @@ if (!in_array('selected_user_ids', $hrAlertColumns, true)) {
 if (!in_array('last_sent_at', $hrAlertColumns, true)) {
     $pdo->exec('ALTER TABLE hr_alerts ADD COLUMN last_sent_at DATETIME');
 }
+if (!in_array('schedule_start_at', $hrAlertColumns, true)) {
+    $pdo->exec('ALTER TABLE hr_alerts ADD COLUMN schedule_start_at INTEGER NOT NULL DEFAULT 0');
+}
+
 
 $pdo->exec(
     'CREATE TABLE IF NOT EXISTS shopfloor_hour_banks (

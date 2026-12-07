@@ -79,15 +79,17 @@ php cron_daily_reports.php
 
 ### Alertas RH (cron)
 
-```bash
-php cron_hr_alerts.php
-```
-
-Recomendado em produção (execução automática a cada minuto):
+No cPanel de produção, configure os cinco campos de frequência com `*` (uma execução por minuto). Use a conta `tisser` e cole no campo **Command**:
 
 ```bash
-* * * * * php /caminho/GesTisser/cron_hr_alerts.php >/dev/null 2>&1
+/usr/local/bin/php /home/tisser/public_html/gestisser/cron_hr_alerts.php
 ```
+
+O executável deve usar PHP CLI 7.0.33 com `pdo_sqlite` e, para SMTP com TLS, `openssl`. Confirme com `/usr/local/bin/php -v` e `/usr/local/bin/php -m`. As configurações SMTP do GesTisser também devem estar disponíveis ao PHP CLI. A conta que executa o Cron precisa de acesso de escrita à base de dados e à pasta `storage`.
+
+Em **RH → Alertas RH**, consulte a última execução, a próxima verificação prevista e os e-mails pendentes. Os agendamentos semanais e mensais usam a hora de Lisboa. Na primeira execução, a fila começa com as ocorrências do próprio dia e respeita os envios já registados. Nas execuções seguintes, recupera as ocorrências vencidas desde a última verificação.
+
+As tentativas ficam registadas na base de dados. Falhas com confirmação de que o SMTP não aceitou a mensagem são repetidas após cinco minutos. Se a aceitação ficar por confirmar, procure o `Message-ID` com prefixo `gestisser-rh-<número da entrega>@` no servidor SMTP antes de decidir se deve reenviar. Os detalhes técnicos seguem para o log PHP.
 
 ### Backups automáticos
 
@@ -101,7 +103,7 @@ Em alojamentos sem `cron`, o primeiro acesso web depois da hora programada tamb�
 
 Consulte [`docs/RECUPERACAO_BACKUPS.md`](docs/RECUPERACAO_BACKUPS.md) antes de uma recuperação, incluindo quando a interface não arranca.
 
-Se `mail()` não estiver configurado no ambiente, os relatórios/alertas ficam registados em `reports_sent.log`.
+A rotina geral de envio regista as tentativas em `reports_sent.log`. O Cron de Alertas RH usa o SMTP configurado e regista as suas tentativas na fila da base de dados.
 
 ### SMTP autenticado (fallback ao `mail()`)
 
@@ -122,15 +124,13 @@ export GESTISSER_MAIL_FROM_ADDRESS="noreply@calcadacorp.ch"
 export GESTISSER_MAIL_FROM_NAME="GesTisser"
 ```
 
-Todas as tentativas de entrega (sucesso/falha) ficam registadas em `reports_sent.log`.
-
 ## Migração para outro servidor (checklist rápida)
 
 1. Copiar os ficheiros do projeto e garantir permissões de escrita na pasta da aplicação (incluindo `database.sqlite` quando já existir).
 2. Confirmar PHP 7.0 com `pdo_sqlite` ativo.
 3. Configurar as variáveis SMTP (`GESTISSER_SMTP_*`) no novo ambiente, se necessário.
 4. Recriar os cron jobs:
-   - `* * * * * php /caminho/GesTisser/cron_hr_alerts.php >/dev/null 2>&1`
+   - `* * * * * /usr/local/bin/php /home/tisser/public_html/gestisser/cron_hr_alerts.php`
    - `*/5 * * * * php /caminho/GesTisser/cron_daily_reports.php >/dev/null 2>&1`
 5. Validar no browser:
    - `install.php` (apenas se for instalação nova),

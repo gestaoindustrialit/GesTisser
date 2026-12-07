@@ -27,7 +27,6 @@ $smtpPassword = '';
 $smtpTimeout = '10';
 $mailFromAddress = 'noreply@calcadacorp.ch';
 $mailFromName = 'GesTisser';
-$hrAlertsCronRunsPerDay = '1440';
 $companyDailyObjective = '08:15';
 $navbarLogo = null;
 $reportLogo = null;
@@ -82,7 +81,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $smtpTimeout = (int) ($_POST['smtp_timeout_seconds'] ?? 10);
         $mailFromAddress = trim((string) ($_POST['mail_from_address'] ?? ''));
         $mailFromName = trim((string) ($_POST['mail_from_name'] ?? ''));
-        $hrAlertsCronRunsPerDay = (int) ($_POST['hr_alerts_inline_cron_runs_per_day'] ?? 1440);
         $companyDailyObjective = trim((string) ($_POST['company_daily_objective'] ?? '08:15'));
 
         if (!in_array($smtpSecure, ['', 'tls', 'ssl'], true)) {
@@ -93,11 +91,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($smtpTimeout < 3 || $smtpTimeout > 120) {
             $smtpTimeout = 10;
-        }
-        if ($hrAlertsCronRunsPerDay < 1) {
-            $hrAlertsCronRunsPerDay = 1;
-        } elseif ($hrAlertsCronRunsPerDay > 1440) {
-            $hrAlertsCronRunsPerDay = 1440;
         }
 
         if (preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $payrollNightStart) !== 1 || preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $payrollNightEnd) !== 1) {
@@ -134,7 +127,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_app_setting($pdo, 'smtp_timeout_seconds', (string) $smtpTimeout);
             set_app_setting($pdo, 'mail_from_address', $mailFromAddress);
             set_app_setting($pdo, 'mail_from_name', $mailFromName);
-            set_app_setting($pdo, 'hr_alerts_inline_cron_runs_per_day', (string) $hrAlertsCronRunsPerDay);
             set_app_setting($pdo, 'company_daily_objective', sprintf('%02d:%02d', (int) $dailyObjectiveMatches[1], (int) $dailyObjectiveMatches[2]));
 
             $savedLogos = 0;
@@ -248,7 +240,6 @@ $smtpPassword = (string) app_setting($pdo, 'smtp_password', '');
 $smtpTimeout = (string) app_setting($pdo, 'smtp_timeout_seconds', '10');
 $mailFromAddress = (string) app_setting($pdo, 'mail_from_address', 'noreply@calcadacorp.ch');
 $mailFromName = (string) app_setting($pdo, 'mail_from_name', 'GesTisser');
-$hrAlertsCronRunsPerDay = (string) app_setting($pdo, 'hr_alerts_inline_cron_runs_per_day', '1440');
 $companyDailyObjective = format_minutes_hhmm(company_daily_objective_minutes($pdo));
 $navbarLogo = app_setting($pdo, 'logo_navbar_light');
 $reportLogo = app_setting($pdo, 'logo_report_dark');
@@ -342,11 +333,6 @@ require __DIR__ . '/partials/header.php';
             <div class="col-md-3">
                 <label class="form-label">Nome remetente</label>
                 <input class="form-control" name="mail_from_name" value="<?= h($mailFromName) ?>" <?= !$isAdmin ? 'readonly' : '' ?>>
-            </div>
-            <div class="col-md-3">
-                <label class="form-label">Verificações alertas RH por dia</label>
-                <input class="form-control" type="number" min="1" max="1440" name="hr_alerts_inline_cron_runs_per_day" value="<?= h((string) $hrAlertsCronRunsPerDay) ?>" <?= !$isAdmin ? 'readonly' : '' ?>>
-                <p class="small text-muted mb-0 mt-1">Define quantas vezes por dia o sistema verifica se existem envios de alertas RH por executar (1 a 1440).</p>
             </div>
             <div class="col-md-3">
                 <label class="form-label">Objetivo diário</label>

@@ -173,85 +173,6 @@ function require_login()
             redirect('shopfloor.php?announcement_ack_required=1');
         }
     }
-
-    run_hr_alerts_inline_if_due($pdo, (int) ($user['id'] ?? 0));
-}
-
-function run_hr_alerts_inline_if_due(PDO $pdo, int $triggerUserId = 0)
-{
-    static $alreadyExecutedInRequest = false;
-    if ($alreadyExecutedInRequest) {
-        return;
-    }
-    $alreadyExecutedInRequest = true;
-
-    if (PHP_SAPI === 'cli') {
-        return;
-    }
-
-    if (!app_config('cron_enabled', false)) {
-        return;
-    }
-
-    $currentScript = basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''));
-    if ($currentScript === 'cron_hr_alerts.php') {
-        return;
-    }
-
-    try {
-        $isEnabled = trim((string) app_setting($pdo, 'hr_alerts_inline_cron_enabled', '1')) !== '0';
-        if (!$isEnabled) {
-            return;
-        }
-
-        $now = new DateTimeImmutable('now');
-        $lastRunAt = trim((string) app_setting($pdo, 'hr_alerts_inline_cron_last_run_at', ''));
-        $runsPerDay = (int) app_setting($pdo, 'hr_alerts_inline_cron_runs_per_day', '1440');
-        $runsPerDay = max(1, min(1440, $runsPerDay));
-        $intervalSeconds = max(60, (int) floor(86400 / $runsPerDay));
-        $shouldRun = true;
-
-        if ($lastRunAt !== '') {
-            try {
-                $lastRun = new DateTimeImmutable($lastRunAt);
-                $shouldRun = ($now->getTimestamp() - $lastRun->getTimestamp()) >= $intervalSeconds;
-            } catch (Throwable $exception) {
-                $shouldRun = true;
-            }
-        }
-
-        if (!$shouldRun) {
-            return;
-        }
-
-        set_app_setting($pdo, 'hr_alerts_inline_cron_last_run_at', $now->format('Y-m-d H:i:s'));
-
-        try {
-            ob_start();
-            require __DIR__ . '/cron_hr_alerts.php';
-            ob_end_clean();
-        } catch (Throwable $exception) {
-            if (ob_get_level() > 0) {
-                ob_end_clean();
-            }
-
-            try {
-                log_app_event(
-                    $pdo,
-                    $triggerUserId > 0 ? $triggerUserId : null,
-                    'hr.alerts.inline_cron.failed',
-                    'Execução inline do cron de alertas RH falhou.',
-                    ['error' => $exception->getMessage()]
-                );
-            } catch (Throwable $innerException) {
-                // Ignorar falhas de logging para não bloquear fluxos da aplicação.
-            }
-        }
-    } catch (Throwable $outerException) {
-        if (function_exists('error_log')) {
-            @error_log('[GesTisser] run_hr_alerts_inline_if_due fallback: ' . $outerException->getMessage());
-        }
-    }
 }
 
 function fetch_pending_shopfloor_announcement_ack(PDO $pdo, int $targetUserId, string $targetSessionLoginAt = '')
@@ -606,17 +527,21 @@ function taskforce_last_delivery_error(): string
 function taskforce_smtp_expect($socket, array $expectedCodes): string
 {
     $response = '';
-
+    $finalCode = null;
     while (($line = fgets($socket, 1024)) !== false) {
         $response .= $line;
-        if (preg_match('/^\d{3} /', $line) === 1) {
+        if (preg_match('/^(\d{3})(?: [^\r\n]*)?\r?\n$/D', $line, $matches)) {
+            $finalCode = (int) $matches[1];
             break;
         }
     }
 
-    $code = (int) substr($response, 0, 3);
-    if (!in_array($code, $expectedCodes, true)) {
-        throw new RuntimeException('SMTP resposta inesperada: ' . trim($response));
+    if (!in_array($finalCode, $expectedCodes, true)) {
+        // Only a complete final SMTP reply is evidence of rejection.
+        if ($finalCode === null) {
+            throw new RuntimeException('SMTP sem resposta final completa.');
+        }
+        throw new RuntimeException('SMTP resposta inesperada: ' . $finalCode . ' ' . trim(substr($line, 4)));
     }
 
     return $response;
@@ -627,7 +552,7 @@ function taskforce_smtp_write($socket, string $command)
     fwrite($socket, $command . "\r\n");
 }
 
-function taskforce_smtp_send_mail(string $recipient, string $subject, string $body, string $headers): array
+function taskforce_smtp_send_mail(string $recipient, string $subject, string $body, string $headers, string $messageKey = '', callable $beforeAcceptance = null): array
 {
     $config = taskforce_smtp_config();
     if ($config['host'] === '' || $config['username'] === '' || $config['password'] === '') {
@@ -653,6 +578,7 @@ function taskforce_smtp_send_mail(string $recipient, string $subject, string $bo
 
     stream_set_timeout($socket, $config['timeout']);
 
+    $awaitingAcceptance = false;
     try {
         taskforce_smtp_expect($socket, [220]);
         taskforce_smtp_write($socket, 'EHLO gestisser.local');
@@ -689,21 +615,41 @@ function taskforce_smtp_send_mail(string $recipient, string $subject, string $bo
         $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
         $messageIdDomain = substr(strrchr($fromAddress, '@') ?: '@localhost', 1);
         $message = 'Date: ' . date(DATE_RFC2822) . "\r\n"
-            . 'Message-ID: <' . taskforce_random_hex(12) . '@' . $messageIdDomain . ">\r\n"
+            . 'Message-ID: <' . ($messageKey !== '' ? $messageKey : taskforce_random_hex(12)) . '@' . $messageIdDomain . ">\r\n"
             . 'To: <' . $recipient . ">\r\n"
             . 'Subject: ' . $encodedSubject . "\r\n" . $headers . "\r\n" . $body;
-        $message = preg_replace('/(^|\r\n|\n|\r)\./', '$1..', $message) ?? $message;
-        fwrite($socket, $message . "\r\n.\r\n");
-        taskforce_smtp_expect($socket, [250]);
+        $message = str_replace(["\r\n", "\r"], "\n", $message);
+        $message = str_replace("\n", "\r\n", $message);
+        $message = preg_replace('/(^|\r\n)\./', '$1..', $message) ?? $message;
+        for ($offset = 0, $length = strlen($message); $offset < $length; $offset += $written) {
+            $written = @fwrite($socket, substr($message, $offset, 8192));
+            if (!$written) {
+                throw new RuntimeException('Ligação interrompida durante a transmissão SMTP.');
+            }
+        }
+        if ($beforeAcceptance !== null) {
+            $beforeAcceptance();
+        }
+        $awaitingAcceptance = true;
+        if (@fwrite($socket, "\r\n.\r\n") !== 5) {
+            throw new RuntimeException('Ligação interrompida no fim da transmissão SMTP.');
+        }
+        try {
+            taskforce_smtp_expect($socket, [250]);
+        } catch (RuntimeException $exception) {
+            if (preg_match('/^SMTP resposta inesperada: [45]\d{2} /', $exception->getMessage())) {
+                $awaitingAcceptance = false;
+            }
+            throw $exception;
+        }
 
-        taskforce_smtp_write($socket, 'QUIT');
-        fclose($socket);
+        @fclose($socket);
 
         return ['sent' => true, 'error' => ''];
     } catch (Throwable $exception) {
         @fclose($socket);
 
-        return ['sent' => false, 'error' => $exception->getMessage()];
+        return ['sent' => false, 'error' => $exception->getMessage(), 'uncertain' => $awaitingAcceptance];
     }
 }
 
@@ -825,6 +771,10 @@ function deliver_report(string $email, string $subject, string $body, $htmlBody 
         $logLines[] = 'RESULT: FAIL';
         $logLines[] = 'SMTP_ERROR: ' . (string) ($smtpAttempt['error'] ?? 'Erro desconhecido SMTP.');
         taskforce_set_last_delivery_error((string) ($smtpAttempt['error'] ?? 'Erro desconhecido SMTP.'));
+        if (!empty($smtpAttempt['uncertain'])) {
+            taskforce_write_report_log($logLines);
+            return false;
+        }
     }
 
     $phpErrorMessage = '';

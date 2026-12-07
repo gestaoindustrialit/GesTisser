@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/helpers.php';
 require_login();
+require_once __DIR__ . '/app/Services/HrAlertQueue.php';
 
 if (!function_exists('format_user_picker_label')) {
     function format_user_picker_label(array $user): string
@@ -481,7 +482,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $weekdaysMask = implode(',', $weekdays);
         $selectedUsersMask = implode(',', $selectedUserIds);
 
-        if ($name === '' || !preg_match('/^\d{2}:\d{2}$/', $sendTime)) {
+        if ($name === '' || !preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $sendTime)) {
             $flashError = 'Preencha o nome e uma hora de envio válida.';
         } else {
             if (!array_key_exists($type, $alertTypeOptions)) {
@@ -493,11 +494,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $flashError = 'Não existem colaboradores elegíveis com e-mail ativo para este alerta.';
             } elseif ($action === 'create_alert') {
                 $stmt = $pdo->prepare('INSERT INTO hr_alerts(name, alert_type, recipient_email, send_time, weekdays_mask, schedule_frequency, monthly_day, selected_user_ids, is_active, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-                $stmt->execute([$name, $type, '', $sendTime, $weekdaysMask, $scheduleFrequency, $monthlyDay, $selectedUsersMask, $isActive, $userId]);
+                $stmt->execute([$name, $type, '', $sendTime, $weekdaysMask, $scheduleFrequency, $monthlyDay, $selectedUsersMask, $isActive, $userId, time()]);
                 $flashSuccess = 'Alerta criado com sucesso.';
             } else {
-                $stmt = $pdo->prepare('UPDATE hr_alerts SET name = ?, alert_type = ?, recipient_email = ?, send_time = ?, weekdays_mask = ?, schedule_frequency = ?, monthly_day = ?, selected_user_ids = ?, is_active = ? WHERE id = ?');
-                $stmt->execute([$name, $type, '', $sendTime, $weekdaysMask, $scheduleFrequency, $monthlyDay, $selectedUsersMask, $isActive, $id]);
+                $stmt = $pdo->prepare('UPDATE hr_alerts SET name = ?, alert_type = ?, recipient_email = ?,
+                    send_time = ?, weekdays_mask = ?, schedule_frequency = ?, monthly_day = ?, selected_user_ids = ?, is_active = ?,
+                    schedule_start_at = CASE WHEN send_time <> ? OR weekdays_mask <> ? OR schedule_frequency <> ?
+                        OR monthly_day <> ? OR is_active <> ? OR alert_type <> ? THEN ? ELSE schedule_start_at END WHERE id = ?');
+                $stmt->execute([$name, $type, '', $sendTime, $weekdaysMask, $scheduleFrequency, $monthlyDay, $selectedUsersMask, $isActive,
+                    $sendTime, $weekdaysMask, $scheduleFrequency, $monthlyDay, $isActive, $type, time(), $id]);
                 $flashSuccess = 'Alerta atualizado com sucesso.';
             }
         }
@@ -505,6 +510,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $alerts = $pdo->query('SELECT id, name, alert_type, recipient_email, send_time, weekdays_mask, schedule_frequency, monthly_day, selected_user_ids, is_active, created_at FROM hr_alerts ORDER BY created_at DESC')->fetchAll(PDO::FETCH_ASSOC);
+
+$cron = (new HrAlertQueue($pdo))->status();
+$cronEnabled = app_config('cron_enabled', false) && app_config('external_services_enabled', false);
+$lastStart = (int) ($cron['state']['last_started'] ?? 0);
+$lastFinish = (int) ($cron['state']['last_finished'] ?? 0);
+$cronOutdated = $lastStart && time() - $lastStart > 180;
+$cronRunning = $lastStart > $lastFinish;
+$nextTick = ((int) floor(time() / 60) + 1) * 60;
+if (!$cronEnabled) {
+    $cronLabel = 'Desativado';
+} elseif (!$lastStart) {
+    $cronLabel = 'À espera da primeira execução';
+} elseif ($cronOutdated) {
+    $cronLabel = 'Sem execução recente';
+} elseif ($cronRunning) {
+    $cronLabel = 'Em execução';
+} elseif (!empty($cron['state']['error']) || $cron['errors'] || $cron['uncertain']) {
+    $cronLabel = 'Com erros de processamento';
+} else {
+    $cronLabel = 'Operacional';
+}
 
 $pageTitle = 'Alertas RH';
 require __DIR__ . '/partials/header.php';
@@ -647,6 +673,34 @@ require __DIR__ . '/partials/header.php';
 </style>
 <a href="hr.php" class="btn btn-link px-0">&larr; Voltar ao módulo RH</a>
 <h1 class="h3 mb-3">Alertas RH por e-mail</h1>
+
+<section class="card shadow-sm mb-4 alert-page-card" aria-labelledby="hr-alert-cron-title">
+    <div class="card-header bg-white"><h2 class="h6 mb-0" id="hr-alert-cron-title">Cron de Alertas RH</h2></div>
+    <div class="card-body">
+        <dl class="row mb-0">
+            <dt class="col-sm-5">Estado</dt><dd class="col-sm-7"><?= h($cronLabel) ?></dd>
+            <dt class="col-sm-5">Última execução iniciada</dt>
+            <dd class="col-sm-7"><?= $lastStart ? h(HrAlertQueue::localTime($lastStart)->format('d/m/Y H:i:s T')) : 'Sem registo' ?></dd>
+            <dt class="col-sm-5">Próximo processamento previsto</dt>
+            <dd class="col-sm-7"><?= $cronEnabled ? h(HrAlertQueue::localTime($nextTick)->format('d/m/Y H:i T')) : 'Desativado' ?></dd>
+            <dt class="col-sm-5">E-mails pendentes</dt><dd class="col-sm-7"><?= (int) $cron['pending'] ?></dd>
+            <?php if ($cron['uncertain']): ?>
+                <dt class="col-sm-5">Entregas a confirmar no SMTP</dt><dd class="col-sm-7"><?= (int) $cron['uncertain'] ?></dd>
+            <?php endif; ?>
+        </dl>
+        <?php if (!empty($cron['state']['error'])): ?>
+            <p class="text-danger mb-0"><?= h($cron['state']['error']) ?></p>
+        <?php endif; ?>
+        <?php if ($cron['errors']): ?>
+            <ul class="text-danger mb-0">
+                <?php foreach ($cron['errors'] as $error): ?>
+                    <li>Entrega #<?= (int) $error['id'] ?>. <?= h($error['error']) ?></li>
+                <?php endforeach; ?>
+            </ul>
+        <?php endif; ?>
+    </div>
+</section>
+
 
 <?php if ($flashSuccess): ?><div class="alert alert-success"><?= h($flashSuccess) ?></div><?php endif; ?>
 <?php if ($flashError): ?><div class="alert alert-danger"><?= h($flashError) ?></div><?php endif; ?>
