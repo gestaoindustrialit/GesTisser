@@ -383,6 +383,7 @@ require __DIR__ . '/partials/header.php';
             <div class="border rounded p-3 mb-3">
                 <h3 class="h6 mb-2"><?= h($greetingLabel) ?> <span class="text-muted small">(<?= count($greetingImages[$greetingType] ?? []) ?>/<?= (int) $greetingLimit ?>)</span></h3>
                 <form method="post" enctype="multipart/form-data" class="row g-2 align-items-end mb-3">
+                    <?= csrf_input() ?>
                     <input type="hidden" name="action" value="upload_hr_greeting_image">
                     <input type="hidden" name="greeting_type" value="<?= h($greetingType) ?>">
                     <div class="col-md-4"><label class="form-label">Título</label><input class="form-control" name="greeting_title" required></div>
@@ -391,7 +392,22 @@ require __DIR__ . '/partials/header.php';
                 </form>
                 <div class="row g-2">
                     <?php foreach (($greetingImages[$greetingType] ?? []) as $image): ?>
-                        <div class="col-md-3"><div class="border rounded p-2 h-100"><img src="<?= h((string) $image['file_path']) ?>" alt="<?= h((string) $image['title']) ?>" class="img-fluid rounded mb-2"><div class="small fw-semibold"><?= h((string) $image['title']) ?></div><form method="post" class="mt-2"><input type="hidden" name="action" value="delete_hr_greeting_image"><input type="hidden" name="image_id" value="<?= (int) $image['id'] ?>"><button class="btn btn-sm btn-outline-danger" onclick="return confirm('Eliminar esta imagem?');">Eliminar</button></form></div></div>
+                        <div class="col-md-3">
+                            <div class="border rounded p-2 h-100">
+                                <?php if (is_file(__DIR__ . '/' . $image['file_path'])): ?>
+                                    <img src="<?= h((string) $image['file_path']) ?>" alt="<?= h((string) $image['title']) ?>" class="img-fluid rounded mb-2">
+                                <?php else: ?>
+                                    <p class="small text-warning-emphasis mb-2">Ficheiro em falta no servidor. Caminho guardado: <code><?= h((string) $image['file_path']) ?></code></p>
+                                <?php endif; ?>
+                                <div class="small fw-semibold"><?= h((string) $image['title']) ?></div>
+                                <form method="post" class="mt-2">
+                                    <?= csrf_input() ?>
+                                    <input type="hidden" name="action" value="delete_hr_greeting_image">
+                                    <input type="hidden" name="image_id" value="<?= (int) $image['id'] ?>">
+                                    <button class="btn btn-sm btn-outline-danger" onclick="return confirm('Eliminar esta imagem?');">Eliminar</button>
+                                </form>
+                            </div>
+                        </div>
                     <?php endforeach; ?>
                 </div>
             </div>
