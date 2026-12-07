@@ -74,8 +74,10 @@ if ($requestMethod === 'POST' && validate_csrf_or_abort(false)) {
             exit;
         }
         if ($action === 'save_activity') {
-            $crm->saveActivity($_POST);
-            $notice = 'Atividade criada.';
+            $crm->saveActivity($_POST + ['lead_id'=>'']);
+            $_SESSION['crm_notice'] = 'Atividade criada.';
+            header('Location: crm.php?'.http_build_query(['view'=>$view] + $filters + array_intersect_key($_GET, ['id'=>true, 'page'=>true])), true, 303);
+            exit;
         }
         if ($action === 'complete_activity') {
             $pdo->prepare('UPDATE crm_activities SET status="COMPLETED",completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
@@ -148,7 +150,8 @@ if (($view === 'lead' && $detail === null) || (in_array($view, ['company', 'cont
 } elseif ($view === 'company' && !$id) {
     $detail = [];
 }
-$dashboard=$crm->dashboard();$leads=$view === 'leads' ? $crm->leads($filters) : [];$activities=$crm->activities();
+$activityLeads = $crm->leads();
+$dashboard=$crm->dashboard();$leads=$view === 'leads' ? ($filters ? $crm->leads($filters) : $activityLeads) : [];$activities=$crm->activities();
 $opportunities=$pdo->query('SELECT o.*,COALESCE(c.name,o.company) company_name,u.name assigned_name,(SELECT MIN(due_datetime) FROM crm_activities a WHERE a.related_type="opportunity" AND a.related_id=o.id AND a.status="PENDING") next_activity FROM crm_opportunities o LEFT JOIN erp_customers c ON c.id=o.customer_id LEFT JOIN users u ON u.id=o.assigned_to ORDER BY o.updated_at DESC')->fetchAll();
 $customers = [];
 if ($view === 'customers') {
@@ -179,7 +182,7 @@ $money=function($v){return number_format((float)$v,0,',','.').' €';};
 </section>
 <div class="crm-grid"><section class="crm-panel"><header><div><small>AGENDA COMERCIAL</small><h3>O que precisa da sua atenção</h3></div><a href="crm.php?view=day">Ver Meu Dia</a></header><?php foreach(array_slice($activities,0,6) as $a):?><div class="crm-agenda-row <?=empty($a['completed_at'])&&$a['due_datetime']<date('Y-m-d H:i:s')?'is-overdue':''?>"><time><?=h($a['due_datetime']?date('H:i',strtotime($a['due_datetime'])):'—')?></time><i class="bi bi-<?=($a['type']==='CALL'?'telephone':($a['type']==='MEETING'?'people':'check2-circle'))?>"></i><div><strong><?=h($a['title'])?></strong><small><?=h($a['type'])?> · <?=h((string)$a['due_datetime'])?></small></div></div><?php endforeach;if(!$activities):?><div class="crm-empty">Sem atividades. Crie o primeiro contacto comercial.</div><?php endif;?></section><section class="crm-panel"><header><div><small>FORECAST</small><h3>Previsão ponderada</h3></div></header><div class="crm-forecast"><div><span>Este mês</span><b><?=$money($d['opportunities']['weighted'])?></b></div><div class="crm-donut" style="--value:<?=min(100,(int)($d['opportunities']['pipeline']?($d['opportunities']['weighted']/$d['opportunities']['pipeline']*100):0))?>"><span><?=($d['opportunities']['pipeline']?round($d['opportunities']['weighted']/$d['opportunities']['pipeline']*100):0)?>%</span></div></div><p class="text-muted small">Calculado de forma transparente: valor estimado × probabilidade.</p></section></div>
 <?php elseif(in_array($view,['day','activities','agenda','tasks'],true)):?>
-<section class="crm-panel"><header><div><small>ATRASADO · HOJE · PRÓXIMOS</small><h3>Meu Dia</h3></div><button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#activityModal">Nova atividade</button></header><?php $last='';foreach($activities as $a):$ts=$a['due_datetime']?strtotime($a['due_datetime']):null;$group=$a['completed_at']?'CONCLUÍDO':(!$ts?'SEM DATA':($ts<time()?'ATRASADO':(date('Y-m-d',$ts)===date('Y-m-d')?'HOJE':(date('Y-m-d',$ts)===date('Y-m-d',strtotime('+1 day'))?'AMANHÃ':'ESTA SEMANA'))));if($group!==$last):?><h4 class="crm-group-title"><?=h($group)?></h4><?php $last=$group;endif;?><article class="crm-task"><time><?=h($ts?date('d/m H:i',$ts):'—')?></time><span class="crm-type"><?=h($a['type'])?></span><div><strong><?=h($a['title'])?></strong><p><?=h((string)$a['description'])?></p></div><?php if(!$a['completed_at']):?><form method="post"><?=csrf_input()?><input type="hidden" name="action" value="complete_activity"><input type="hidden" name="id" value="<?=$a['id']?>"><button class="btn btn-sm btn-outline-success"><i class="bi bi-check2"></i> Concluir</button></form><?php endif;?></article><?php endforeach;?></section>
+<section class="crm-panel"><header><div><small>ATRASADO · HOJE · PRÓXIMOS</small><h3>Meu Dia</h3></div><button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#activityModal">Nova atividade</button></header><?php $last='';foreach($activities as $a):$ts=$a['due_datetime']?strtotime($a['due_datetime']):null;$group=$a['completed_at']?'CONCLUÍDO':(!$ts?'SEM DATA':($ts<time()?'ATRASADO':(date('Y-m-d',$ts)===date('Y-m-d')?'HOJE':(date('Y-m-d',$ts)===date('Y-m-d',strtotime('+1 day'))?'AMANHÃ':'ESTA SEMANA'))));if($group!==$last):?><h4 class="crm-group-title"><?=h($group)?></h4><?php $last=$group;endif;?><article class="crm-task"><time><?=h($ts?date('d/m H:i',$ts):'—')?></time><span class="crm-type"><?=h($a['type'])?></span><div><strong><?=h($a['title'])?></strong><p><?=h((string)$a['description'])?></p><?php if ($a['lead_company'] !== null): ?><a href="crm.php?view=lead&amp;id=<?=(int)$a['related_id']?>"><?=h($a['lead_company'])?></a><?php endif; ?></div><?php if(!$a['completed_at']):?><form method="post"><?=csrf_input()?><input type="hidden" name="action" value="complete_activity"><input type="hidden" name="id" value="<?=$a['id']?>"><button class="btn btn-sm btn-outline-success"><i class="bi bi-check2"></i> Concluir</button></form><?php endif;?></article><?php endforeach;?></section>
 <?php elseif($view==='leads'): require __DIR__.'/partials/crm_leads.php'; ?>
 <?php elseif(in_array($view, ['lead', 'company', 'customer', 'contact'], true)): require __DIR__.'/partials/crm_record.php'; ?>
 <?php elseif($view==='pipeline'):?>
@@ -204,7 +207,53 @@ $money=function($v){return number_format((float)$v,0,',','.').' €';};
         </form>
     </div>
 </div>
-<div class="modal fade" id="activityModal" tabindex="-1"><div class="modal-dialog"><form method="post" class="modal-content"><?=csrf_input()?><input type="hidden" name="action" value="save_activity"><div class="modal-header"><h2 class="modal-title fs-5">Nova atividade</h2><button class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body row g-3"><label class="form-label">Tipo<select class="form-select" name="type"><?php foreach(['CALL','EMAIL','MEETING','TASK','FOLLOW_UP','QUOTE','NOTE','OTHER'] as $t):?><option><?=$t?></option><?php endforeach;?></select></label><label class="form-label">Título<input class="form-control" name="title" required></label><label class="form-label">Descrição<textarea class="form-control" name="description"></textarea></label><label class="form-label">Prazo<input class="form-control" type="datetime-local" name="due_datetime"></label><label class="form-label">Prioridade<select class="form-select" name="priority"><option>LOW</option><option selected>MEDIUM</option><option>HIGH</option></select></label></div><div class="modal-footer"><button class="btn btn-primary">Guardar</button></div></form></div></div>
+<?php
+$activityInput = $error !== '' && ($_POST['action'] ?? '') === 'save_activity' ? array_filter($_POST, 'is_string') : [];
+$selectedActivityLead = $activityInput['lead_id'] ?? ($view === 'lead' && $detail ? (string)$detail['id'] : '');
+?>
+<div class="modal fade" id="activityModal" tabindex="-1" aria-labelledby="crm-activity-title">
+    <div class="modal-dialog modal-dialog-scrollable">
+        <form method="post" class="modal-content">
+            <?=csrf_input()?><input type="hidden" name="action" value="save_activity">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="crm-activity-title">Nova atividade</h2>
+                <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Fechar"></button>
+            </div>
+            <div class="modal-body row g-3">
+                <?php if ($activityInput): ?><div class="alert alert-danger" role="alert"><?=h($error)?></div><?php endif; ?>
+                <label class="form-label">Tipo
+                    <select class="form-select" name="type">
+                        <?php foreach (['CALL','EMAIL','MEETING','TASK','FOLLOW_UP','QUOTE','NOTE','OTHER'] as $type): ?>
+                            <option <?=($activityInput['type'] ?? '') === $type ? 'selected' : ''?>><?=h($type)?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </label>
+                <label class="form-label">Título<input class="form-control" name="title" value="<?=h($activityInput['title'] ?? '')?>" required></label>
+                <div>
+                    <label class="form-label" for="crm-activity-lead">Lead <span class="text-muted">(opcional)</span></label>
+                    <select class="form-select" id="crm-activity-lead" name="lead_id" data-search-placeholder="Pesquisar empresa, contacto ou email…">
+                        <option value="">Sem lead associado</option>
+                        <?php foreach ($activityLeads as $activityLead): ?>
+                            <?php $leadMeta = implode(' · ', array_filter([$activityLead['contact_name'], $activityLead['email']])); ?>
+                            <option value="<?=(int)$activityLead['id']?>" data-title="<?=h($activityLead['company'])?>" data-meta="<?=h($leadMeta)?>"
+                                <?=$selectedActivityLead === (string)$activityLead['id'] ? 'selected' : ''?>><?=h(implode(' · ', array_filter([$activityLead['company'], $leadMeta])))?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <label class="form-label">Descrição<textarea class="form-control" name="description"><?=h($activityInput['description'] ?? '')?></textarea></label>
+                <label class="form-label">Prazo<input class="form-control" type="datetime-local" name="due_datetime" value="<?=h($activityInput['due_datetime'] ?? '')?>"></label>
+                <label class="form-label">Prioridade
+                    <select class="form-select" name="priority">
+                        <?php foreach (['LOW','MEDIUM','HIGH'] as $priority): ?>
+                            <option <?=($activityInput['priority'] ?? 'MEDIUM') === $priority ? 'selected' : ''?>><?=h($priority)?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </label>
+            </div>
+            <div class="modal-footer"><button class="btn btn-primary">Guardar</button></div>
+        </form>
+    </div>
+</div>
 <?php if ($error !== '' && ($_POST['action'] ?? '') === 'save_lead' && empty($_POST['record_id'])): ?>
 <script>window.addEventListener('load', function () { if (window.bootstrap) bootstrap.Modal.getOrCreateInstance(document.getElementById('leadModal')).show(); });</script>
 <?php endif; ?>

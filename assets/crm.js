@@ -1,5 +1,29 @@
 (function () {
   'use strict';
+  var activityModal = document.getElementById('activityModal');
+  if (activityModal) {
+    activityModal.addEventListener('shown.bs.modal', function () {
+      var select = document.getElementById('crm-activity-lead');
+      if (!window.GesTisserSearchableSelect || !select) return;
+      window.GesTisserSearchableSelect.init(select);
+      var picker = select._gtSearchableSelect;
+      if (!picker) return;
+      select.setAttribute('aria-hidden', 'true');
+      select.tabIndex = -1;
+      if (picker.menu.parentNode !== activityModal) {
+        activityModal.appendChild(picker.menu);
+        picker.menu.addEventListener('keydown', function (event) {
+          if (event.key === 'Escape') event.stopPropagation();
+        });
+        activityModal.addEventListener('hide.bs.modal', function () { picker.close(); });
+      }
+    });
+    if (activityModal.querySelector('[role="alert"]')) {
+      window.addEventListener('load', function () {
+        if (window.bootstrap) window.bootstrap.Modal.getOrCreateInstance(activityModal).show();
+      });
+    }
+  }
   var dragged = null;
   document.querySelectorAll('.crm-deal').forEach(function (card) {
     card.addEventListener('dragstart', function () { dragged = card; card.classList.add('is-dragging'); });

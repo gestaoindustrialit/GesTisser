@@ -149,3 +149,21 @@ if (count($service->contacts('', 0, '', '', [], 0, (int)$companies[0]['id'])) !=
     throw new RuntimeException('A migração não é repetível.');
 }
 echo "OK CRM: perfil comercial, filtros, associação, validação CSV e edição de leads\n";
+
+$activityId = $service->saveActivity(['type'=>'CALL', 'title'=>'Telefonar', 'lead_id'=>(string)$lead]);
+$unlinkedActivityId = $service->saveActivity(['type'=>'TASK', 'title'=>'Tarefa interna', 'lead_id'=>'']);
+$activitiesById = array_column($service->activities(), null, 'id');
+if ($activitiesById[$activityId]['lead_company'] !== 'Lead CRM' || (int)$activitiesById[$activityId]['related_id'] !== $lead
+    || $activitiesById[$unlinkedActivityId]['related_id'] !== null) {
+    throw new RuntimeException('O lead da atividade deve ser opcional e aparecer quando associado.');
+}
+foreach ([(string)$lead, '999999', 'texto'] as $unavailableLead) {
+    try {
+        $bruno->saveActivity(['type'=>'CALL', 'title'=>'Sem acesso ao lead', 'lead_id'=>$unavailableLead]);
+        throw new RuntimeException('A atividade aceitou um lead inválido ou inacessível.');
+    } catch (InvalidArgumentException $expected) {
+        // A validação deve acontecer antes de gravar.
+    }
+}
+if ($bruno->activities()) throw new RuntimeException('Uma atividade inválida foi gravada.');
+echo "OK CRM: atividades com e sem lead e validação de acesso\n";

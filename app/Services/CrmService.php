@@ -404,7 +404,17 @@ class CrmService
         $uid=(int)$this->user['id'];$a=$this->pdo->prepare('SELECT COUNT(CASE WHEN status="PENDING" THEN 1 END) pending, COUNT(CASE WHEN status="PENDING" AND due_datetime<datetime("now") THEN 1 END) overdue FROM crm_activities WHERE assigned_to=?');$a->execute([$uid]);
         return ['leads'=>$leads,'opportunities'=>$opp,'activities'=>$a->fetch(),'customers'=>(int)$this->pdo->query('SELECT COUNT(*) FROM erp_customers WHERE is_active=1')->fetchColumn()];
     }
-    public function activities(): array {$s=$this->pdo->prepare('SELECT a.*,u.name creator_name FROM crm_activities a LEFT JOIN users u ON u.id=a.created_by WHERE a.assigned_to=? ORDER BY CASE WHEN a.completed_at IS NULL THEN 0 ELSE 1 END,due_datetime');$s->execute([(int)$this->user['id']]);return $s->fetchAll();}
+    public function activities(): array
+    {
+        list($visibility, $parameters) = $this->visibilitySql();
+        $stmt = $this->pdo->prepare("SELECT a.*, u.name creator_name, l.company AS lead_company
+            FROM crm_activities a LEFT JOIN users u ON u.id = a.created_by
+            LEFT JOIN crm_leads l ON a.related_type = 'lead' AND a.related_id = l.id AND $visibility
+            WHERE a.assigned_to = ? ORDER BY CASE WHEN a.completed_at IS NULL THEN 0 ELSE 1 END, a.due_datetime");
+        $stmt->execute(array_merge($parameters, [(int)$this->user['id']]));
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
     public function saveLead(array $input, int $id = 0): int
     {
         $uid = (int)$this->user['id'];
@@ -459,7 +469,49 @@ class CrmService
         $uid = (int)$this->user['id'];
         return $this->isAdmin() || (int)$lead['created_by'] === $uid || (int)$lead['assigned_to'] === $uid;
     }
-    public function saveActivity(array $d): int {$uid=(int)$this->user['id'];$s=$this->pdo->prepare('INSERT INTO crm_activities(type,title,description,assigned_to,created_by,related_type,related_id,start_datetime,due_datetime,status,priority,reminder_datetime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');$s->execute([(string)$d['type'],trim((string)$d['title']),trim((string)($d['description']??'')),(int)($d['assigned_to']??$uid),$uid,(string)($d['related_type']??''),(int)($d['related_id']??0)?:null,trim((string)($d['start_datetime']??''))?:null,trim((string)($d['due_datetime']??''))?:null,'PENDING',(string)($d['priority']??'MEDIUM'),trim((string)($d['reminder_datetime']??''))?:null]);$id=(int)$this->pdo->lastInsertId();if(!empty($d['related_type'])&&!empty($d['related_id']))$this->timeline((string)$d['related_type'],(int)$d['related_id'],(string)$d['type'],trim((string)$d['title']));return $id;}
+    public function saveActivity(array $input): int
+    {
+        $uid = (int)$this->user['id'];
+        $relatedType = (string)($input['related_type'] ?? '');
+        $relatedId = (int)($input['related_id'] ?? 0) ?: null;
+        if (array_key_exists('lead_id', $input)) {
+            $lead = $input['lead_id'];
+            $relatedId = $lead === '' ? null : filter_var($lead, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+            if ($relatedId === false) {
+                throw new InvalidArgumentException('Selecione um lead válido.');
+            }
+            $relatedType = $relatedId ? 'lead' : '';
+        }
+        if ($relatedType === 'lead' && (!$relatedId || !$this->leads([], $relatedId))) {
+            throw new InvalidArgumentException('O lead selecionado não está disponível.');
+        }
+
+        $title = trim((string)$input['title']);
+        if ($title === '') {
+            throw new InvalidArgumentException('Indique o título da atividade.');
+        }
+        $this->pdo->beginTransaction();
+        try {
+            $id = $this->insertRecord('crm_activities', [
+                'type' => (string)$input['type'], 'title' => $title,
+                'description' => trim((string)($input['description'] ?? '')),
+                'assigned_to' => (int)($input['assigned_to'] ?? $uid), 'created_by' => $uid,
+                'related_type' => $relatedType, 'related_id' => $relatedId,
+                'start_datetime' => trim((string)($input['start_datetime'] ?? '')) ?: null,
+                'due_datetime' => trim((string)($input['due_datetime'] ?? '')) ?: null,
+                'status' => 'PENDING', 'priority' => (string)($input['priority'] ?? 'MEDIUM'),
+                'reminder_datetime' => trim((string)($input['reminder_datetime'] ?? '')) ?: null,
+            ]);
+            if ($relatedType !== '' && $relatedId) {
+                $this->timeline($relatedType, $relatedId, (string)$input['type'], $title);
+            }
+            $this->pdo->commit();
+        } catch (Throwable $exception) {
+            $this->pdo->rollBack();
+            throw $exception;
+        }
+        return $id;
+    }
     public function moveOpportunity(int $id,string $stage) {$allowed=['NEW'=>10,'CONTACTED'=>20,'QUALIFIED'=>40,'PROPOSAL'=>60,'NEGOTIATION'=>80,'WON'=>100,'LOST'=>0];if(!isset($allowed[$stage]))throw new RuntimeException('Fase inválida.');$s=$this->pdo->prepare('SELECT stage,probability_manual FROM crm_opportunities WHERE id=?');$s->execute([$id]);$old=$s->fetch();if(!$old)throw new RuntimeException('Oportunidade não encontrada.');$this->pdo->prepare('UPDATE crm_opportunities SET stage=?,probability=CASE WHEN probability_manual=0 THEN ? ELSE probability END,updated_at=CURRENT_TIMESTAMP WHERE id=?')->execute([$stage,$allowed[$stage],$id]);$this->pdo->prepare('INSERT INTO crm_stage_history(opportunity_id,user_id,previous_stage,new_stage) VALUES (?,?,?,?)')->execute([$id,(int)$this->user['id'],$old['stage'],$stage]);}
     private function timeline(string $type,int $id,string $event,string $title) {$this->pdo->prepare('INSERT INTO crm_timeline(related_type,related_id,event_type,title,actor_id) VALUES (?,?,?,?,?)')->execute([$type,$id,$event,$title,(int)$this->user['id']]);}
 }
