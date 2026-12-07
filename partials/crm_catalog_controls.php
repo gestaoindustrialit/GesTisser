@@ -1,19 +1,18 @@
 <?php $catalogName = ['contacts'=>'contactos', 'customers'=>'empresas', 'leads'=>'leads'][$view]; ?>
-<div class="d-flex flex-wrap gap-2 mb-3">
+<div class="crm-catalog-toolbar">
     <?php if ($view === 'leads'): ?>
-        <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#leadModal">Novo lead</button>
+        <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#leadModal"><i class="bi bi-person-plus" aria-hidden="true"></i> Novo lead</button>
     <?php elseif ($canManage): ?>
-        <a class="btn btn-primary" href="crm.php?view=<?=$view === 'contacts' ? 'contact' : 'company'?>"><?=$view === 'contacts' ? 'Novo contacto' : 'Nova empresa'?></a>
+        <a class="btn btn-primary" href="crm.php?view=<?=$view === 'contacts' ? 'contact' : 'company'?>"><i class="bi bi-plus-lg" aria-hidden="true"></i> <?=$view === 'contacts' ? 'Novo contacto' : 'Nova empresa'?></a>
     <?php endif; ?>
-    <a class="btn btn-outline-primary" href="<?=h('crm.php?'.http_build_query(['view'=>$view, 'download'=>'export'] + $filters))?>">Exportar CSV</a>
+    <a class="btn btn-outline-primary" href="<?=h('crm.php?'.http_build_query(['view'=>$view, 'download'=>'export'] + $filters))?>"><i class="bi bi-box-arrow-up" aria-hidden="true"></i> Exportar CSV</a>
     <?php if ($canManage): ?>
-        <a class="btn btn-outline-primary" href="crm.php?view=<?=h($view)?>&amp;download=template">Descarregar modelo CSV</a>
+        <a class="btn btn-outline-primary" href="crm.php?view=<?=h($view)?>&amp;download=template"><i class="bi bi-download" aria-hidden="true"></i> Descarregar modelo CSV</a>
     <?php endif; ?>
-</div>
 <?php if ($canManage): ?>
-    <details class="mb-3">
-        <summary>Importar <?=h($catalogName)?></summary>
-        <form class="row g-2 align-items-end mt-1" method="post" enctype="multipart/form-data" action="crm.php?view=<?=h($view)?>">
+    <details class="crm-catalog-import" <?=!empty($error) && in_array($_POST['action'] ?? '', ['import_contacts', 'import_catalog'], true) ? 'open' : ''?>>
+        <summary class="btn btn-outline-primary"><i class="bi bi-upload" aria-hidden="true"></i> Importar <?=h($catalogName)?> <i class="bi bi-chevron-down crm-disclosure-icon" aria-hidden="true"></i></summary>
+        <form class="crm-import-form row g-2 align-items-end" method="post" enctype="multipart/form-data" action="crm.php?view=<?=h($view)?>">
             <?=csrf_input()?><input type="hidden" name="action" value="import_catalog">
             <label class="col-sm-8 form-label mb-0">Ficheiro <?=$view === 'contacts' ? 'Excel ou CSV' : 'CSV'?>
                 <input class="form-control" type="file" name="contacts_file" accept="<?=$view === 'contacts' ? '.csv,.xlsx' : '.csv'?>" required>
@@ -23,18 +22,20 @@
         </form>
     </details>
 <?php endif; ?>
-<form method="get" action="crm.php" role="search" class="mb-3">
+</div>
+<form method="get" action="crm.php" role="search" class="crm-catalog-search">
     <input type="hidden" name="view" value="<?=h($view)?>">
-    <div class="row g-2 align-items-end">
-        <?php foreach (['q'=>'Pesquisar', 'sector'=>'Setor de atividade', 'country'=>'País'] as $field => $label): ?>
+    <div class="crm-catalog-search-fields">
+        <?php foreach (['q'=>'Pesquisa', 'sector'=>'Setor de atividade', 'country'=>'País'] as $field => $label): ?>
             <label class="col-sm form-label mb-0"><?=h($label)?>
                 <input class="form-control" type="<?=$field === 'q' ? 'search' : 'text'?>" name="<?=h($field)?>" value="<?=h($filters[$field] ?? '')?>">
             </label>
         <?php endforeach; ?>
+        <button class="btn btn-primary" type="submit"><i class="bi bi-search" aria-hidden="true"></i> Pesquisar</button>
     </div>
     <?php $advanced = array_diff_key(CrmCommercialProfile::FIELDS, ['sector'=>'']); ?>
-    <details class="mt-2" <?=array_intersect_key($filters, $advanced) ? 'open' : ''?>>
-        <summary>Filtros comerciais</summary>
+    <details class="crm-catalog-filters" <?=array_intersect_key($filters, $advanced) ? 'open' : ''?>>
+        <summary><i class="bi bi-sliders" aria-hidden="true"></i> Filtros comerciais <i class="bi bi-chevron-down crm-disclosure-icon" aria-hidden="true"></i></summary>
         <div class="row g-2 mt-1">
             <?php foreach ($advanced as $field => $label): ?>
                 <label class="col-sm-6 col-lg-3 form-label">
@@ -53,8 +54,5 @@
             <?php endforeach; ?>
         </div>
     </details>
-    <div class="mt-2 d-flex gap-2">
-        <button class="btn btn-outline-primary" type="submit">Pesquisar</button>
-        <?php if ($filters): ?><a class="btn btn-outline-secondary" href="crm.php?view=<?=h($view)?>">Limpar filtros</a><?php endif; ?>
-    </div>
+    <?php if ($filters): ?><a class="crm-clear-filters" href="crm.php?view=<?=h($view)?>">Limpar filtros</a><?php endif; ?>
 </form>
