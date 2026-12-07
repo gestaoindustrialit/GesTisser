@@ -165,7 +165,7 @@ details[open] > summary > .crm-disclosure-icon {
 
 .crm-contacts-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
     align-items: start;
     gap: .8rem;
 }
@@ -178,8 +178,12 @@ details[open] > summary > .crm-disclosure-icon {
 
 .crm-contact-card {
     display: grid;
+    align-content: start;
     gap: .8rem;
     min-width: 0;
+    box-sizing: border-box;
+    block-size: 21rem;
+    overflow: auto;
     padding: .95rem;
     border: 1px solid var(--crm-line);
     border-radius: .85rem;
