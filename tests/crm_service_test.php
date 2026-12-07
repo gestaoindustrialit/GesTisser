@@ -114,7 +114,7 @@ $csvRow = function (array $columns, array $values): string {
         implode(';', array_map(function ($key) use ($values) { return $values[$key] ?? ''; }, $columns))."\n";
 };
 $profile = [
-    'empresa'=>'Indústria Têxtil', 'pais'=>'Portugal', 'sector'=>'Têxtil', 'locality'=>'Braga', 'website'=>'https://example.invalid',
+    'empresa'=>'Indústria Têxtil', 'pais'=>'Portugal', 'sector'=>'Têxtil', 'locality'=>'Braga', 'website'=>'Sem website indicado',
     'turnover_meur'=>'2,75', 'commercial_owner'=>'Equipa Norte', 'interest_sr'=>'Sim', 'interest_bb'=>'NAO',
     'interest_bopp'=>'Desconhecido', 'commercial_zone'=>'Norte', 'commercial_zone_description'=>'Minho', 'last_visit_date'=>'15/11/2026',
 ];
@@ -123,7 +123,7 @@ $second = crm_test_contacts_csv($csvRow($columns, ['empresa'=>' indústria  têx
 $service->importContacts(array_merge($first, $second));
 $companies = $service->companies(['q'=>'Têxtil', 'interest_bb'=>'Não', 'last_visit_date'=>'2026-11-01', 'turnover_meur'=>'2,7']);
 if (count($companies) !== 1 || count($service->contacts('', 0, '', '', [], 0, (int)$companies[0]['id'])) !== 2
-    || $companies[0]['last_visit_date'] !== '2026-11-15' || $companies[0]['commercial_zone_description'] !== 'Minho') {
+    || $companies[0]['website'] !== 'Sem website indicado' || $companies[0]['last_visit_date'] !== '2026-11-15' || $companies[0]['commercial_zone_description'] !== 'Minho') {
     throw new RuntimeException('O perfil comercial e a associação de vários contactos à mesma empresa devem ser preservados.');
 }
 $exported = $service->commercialExport('contacts', ['interest_sr'=>'Sim', 'q'=>'segundo']);

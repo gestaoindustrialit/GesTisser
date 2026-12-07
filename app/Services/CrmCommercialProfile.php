@@ -61,12 +61,6 @@ final class CrmCommercialProfile
                     throw new InvalidArgumentException('Indique um volume de negócios válido em milhões de euros.');
                 }
             }
-            if ($key === 'website' && $value !== '') {
-                $site = strpos($value, '://') === false ? 'https://'.$value : $value;
-                if (!preg_match('#^https?://#i', $site) || !filter_var($site, FILTER_VALIDATE_URL)) {
-                    throw new InvalidArgumentException('Indique um website válido.');
-                }
-            }
             if ($key === 'last_visit_date' && $value !== '') {
                 $format = strpos($value, '/') === false ? 'Y-m-d' : 'd/m/Y';
                 $date = DateTimeImmutable::createFromFormat('!'.$format, $value);
