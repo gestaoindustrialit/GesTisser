@@ -177,6 +177,37 @@ class CrmService
 
     public function contacts(string $search, int $page, string $sector = '', string $country = '', array $filters = [], int $id = 0, int $companyId = 0): array
     {
+        list($select, $from, $parameters) = $this->contactQuery(
+            ['q'=>$search, 'sector'=>$sector, 'country'=>$country] + $filters, $id, $companyId
+        );
+        $limit = $page > 0 ? ' LIMIT 26 OFFSET '.(($page - 1) * 25) : '';
+        $query = $this->pdo->prepare("SELECT $select $from ORDER BY c.id DESC".$limit);
+        $query->execute($parameters);
+        return $query->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function contactPage(array $filters, int $page): array
+    {
+        $size = 24;
+        list($select, $from, $parameters) = $this->contactQuery($filters);
+        $count = $this->pdo->prepare("SELECT COUNT(*) $from");
+        $count->execute($parameters);
+        $total = (int)$count->fetchColumn();
+        $count->closeCursor();
+        $pages = max(1, (int)ceil($total / $size));
+        $page = max(1, min($page, $pages));
+        $offset = ($page - 1) * $size;
+        $query = $this->pdo->prepare("SELECT $select $from ORDER BY c.id DESC LIMIT $size OFFSET $offset");
+        $query->execute($parameters);
+        $rows = $query->fetchAll(PDO::FETCH_ASSOC);
+        return [
+            'contacts'=>$rows, 'total'=>$total, 'page'=>$page, 'pages'=>$pages,
+            'first'=>$rows ? $offset + 1 : 0, 'last'=>$offset + count($rows),
+        ];
+    }
+
+    private function contactQuery(array $filters, int $id = 0, int $companyId = 0): array
+    {
         list($visibility, $parameters) = $this->visibilitySql();
         $companyName = "COALESCE(co.name, NULLIF(trim(c.company), ''), customer.name, l.company)";
         $countrySql = "COALESCE(NULLIF(trim(co.country), ''), NULLIF(trim(c.country), ''), NULLIF(trim(l.country), ''), trim(customer.country))";
@@ -186,7 +217,7 @@ class CrmService
         }
         $expressions['sector'] = "COALESCE(co.sector, c.sector, l.sector)";
         $expressions += ['q' => "c.name || ' ' || COALESCE($companyName, '') || ' ' || COALESCE(c.email, '')", 'country' => $countrySql];
-        $where = CrmCommercialProfile::filters(['q'=>$search, 'sector'=>$sector, 'country'=>$country] + $filters, $expressions, $parameters);
+        $where = CrmCommercialProfile::filters($filters, $expressions, $parameters);
         if ($id) {
             $where .= ' AND c.id = ?';
             $parameters[] = $id;
@@ -201,17 +232,14 @@ class CrmService
                 $select .= ', '.$expressions[$field].' AS '.$field;
             }
         }
-        $limit = $page > 0 ? ' LIMIT 26 OFFSET '.(($page - 1) * 25) : '';
-        $query = $this->pdo->prepare("SELECT c.*, $companyName AS company_name, $countrySql AS company_country,
-                    co.id AS linked_company_id, $select
-             FROM crm_contacts c
+        $columns = "c.*, $companyName AS company_name, $countrySql AS company_country, co.id AS linked_company_id, $select";
+        $from = "FROM crm_contacts c
              LEFT JOIN crm_leads l ON l.id = c.lead_id
              LEFT JOIN erp_customers customer ON customer.id = c.customer_id
              LEFT JOIN crm_companies co ON co.id = COALESCE(c.company_id, l.company_id) OR
                  (c.company_id IS NULL AND l.company_id IS NULL AND co.erp_customer_id = c.customer_id)
-             WHERE (c.lead_id IS NULL OR $visibility) $where ORDER BY c.id DESC".$limit);
-        $query->execute($parameters);
-        return $query->fetchAll(PDO::FETCH_ASSOC);
+             WHERE (c.lead_id IS NULL OR $visibility) $where";
+        return [$columns, $from, $parameters];
     }
 
     public function saveContact(array $input, int $id = 0): int

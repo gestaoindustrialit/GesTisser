@@ -113,8 +113,9 @@ $id = max(0, (int)($_GET['id'] ?? 0));
 $companyOptions = $crm->companies();
 $detail = null;
 if ($view === 'contacts') {
-    $contactPage = max(1, min(1000000, (int)($_GET['page'] ?? 1)));
-    $contacts = $crm->contacts($filters['q'] ?? '', $contactPage, $filters['sector'] ?? '', $filters['country'] ?? '', $filters);
+    $requestedPage = (int)filter_var($_GET['page'] ?? 1, FILTER_VALIDATE_INT);
+    $contactPage = $crm->contactPage($filters, $requestedPage);
+    $contacts = $contactPage['contacts'];
 } elseif ($view === 'lead') {
     $detail = $id ? ($crm->leads([], $id)[0] ?? null) : null;
 } elseif ($view === 'company') {

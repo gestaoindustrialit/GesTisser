@@ -2,8 +2,13 @@
     <h3 id="crm-contact-list-title">Contactos comerciais</h3>
     <?php require __DIR__.'/crm_catalog_controls.php'; ?>
     <?php if (!$contacts): ?><p class="crm-contact-empty">A pesquisa não devolveu contactos.</p><?php endif; ?>
+    <?php if ($contacts): ?>
+        <div class="crm-contact-results" id="crm-contact-results" tabindex="-1">
+            <?php $paginationLabel = 'Paginação de contactos, início da lista'; require __DIR__.'/crm_contact_pagination.php'; ?>
+        </div>
+    <?php endif; ?>
     <div class="crm-contacts-grid">
-        <?php foreach (array_slice($contacts, 0, 25) as $contact): ?>
+        <?php foreach ($contacts as $contact): ?>
         <article class="crm-contact-card">
             <?php
             $title = $contact['name'] ?: ($contact['company_name'] ?: ($contact['email'] ?: ($contact['mobile'] ?: $contact['phone'])));
@@ -53,15 +58,7 @@
         </article>
         <?php endforeach; ?>
     </div>
-    <?php if ($contactPage > 1 || count($contacts) > 25): ?>
-        <nav class="crm-contact-pagination" aria-label="Páginas de contactos">
-            <?php $pageLink = 'crm.php?'.http_build_query(['view'=>'contacts'] + $filters).'&page='; ?>
-            <?php if ($contactPage > 1): ?>
-                <a class="btn btn-outline-primary crm-contact-control" href="<?=h($pageLink.($contactPage - 1))?>">Anterior</a>
-            <?php endif; ?>
-            <?php if (count($contacts) > 25): ?>
-                <a class="btn btn-outline-primary crm-contact-control" href="<?=h($pageLink.($contactPage + 1))?>">Seguinte</a>
-            <?php endif; ?>
-        </nav>
+    <?php if ($contactPage['pages'] > 1): ?>
+        <?php $paginationLabel = 'Paginação de contactos, fim da lista'; require __DIR__.'/crm_contact_pagination.php'; ?>
     <?php endif; ?>
 </section>

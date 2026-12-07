@@ -312,11 +312,73 @@ details[open] > summary > .crm-disclosure-icon {
     color: var(--crm-muted);
 }
 
+.crm-contact-results {
+    scroll-margin-top: 5rem;
+    margin-bottom: .8rem;
+}
+
 .crm-contact-pagination {
     display: flex;
     flex-wrap: wrap;
-    gap: .55rem;
-    margin-top: 1rem;
+    justify-content: space-between;
+    align-items: center;
+    gap: .55rem 1rem;
+    padding: .6rem .75rem;
+    border: 1px solid var(--crm-line);
+    border-radius: .75rem;
+    background: #f5f8f6;
+}
+
+.crm-contacts-grid + .crm-contact-pagination {
+    margin-top: .8rem;
+}
+
+.crm-contact-count {
+    margin: 0;
+    color: var(--crm-muted);
+    font-size: .88rem;
+}
+
+.crm-contact-count strong {
+    color: var(--crm-ink);
+}
+
+.crm-contact-pages {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.crm-contact-pages a,
+.crm-contact-pages [aria-current] {
+    display: grid;
+    place-items: center;
+    min-width: 2rem;
+    min-height: 2rem;
+    padding: .2rem .3rem;
+    border-radius: .45rem;
+    font-size: .85rem;
+    font-weight: 650;
+    text-decoration: none;
+}
+
+.crm-contact-pages a:hover {
+    background: var(--crm-tint);
+    text-decoration: underline;
+}
+
+.crm-contact-pages [aria-current] {
+    color: white;
+    background: var(--crm-accent);
+}
+
+.crm-contact-page-gap {
+    color: var(--crm-muted);
+    padding: 0 .1rem;
 }
 
 @media (max-width: 700px) {

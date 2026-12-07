@@ -181,3 +181,23 @@ try {
 } catch (InvalidArgumentException $expected) {
     // O contacto respeita a visibilidade do lead associado.
 }
+
+for ($i = 1; $i <= 50; $i++) {
+    $service->saveContact(['name'=>'Paginação teste '.$i, 'country'=>'Portugal']);
+}
+$paginationFilters = ['q'=>'Paginação teste', 'country'=>'Portugal'];
+$firstPage = $service->contactPage($paginationFilters, 1);
+$secondPage = $service->contactPage($paginationFilters, 2);
+$lastPage = $service->contactPage($paginationFilters, 9999);
+$emptyPage = $service->contactPage(['q'=>'Sem resultados de paginação'], 2);
+if ($firstPage['total'] !== 50 || $firstPage['pages'] !== 3 || $firstPage['first'] !== 1 || $firstPage['last'] !== 24
+    || $secondPage['first'] !== 25 || $secondPage['last'] !== 48
+    || $lastPage['page'] !== 3 || $lastPage['first'] !== 49 || $lastPage['last'] !== 50
+    || array_intersect(array_column($firstPage['contacts'], 'id'), array_column($secondPage['contacts'], 'id'))
+    || $emptyPage['total'] !== 0 || $emptyPage['page'] !== 1 || $emptyPage['contacts']) {
+    throw new RuntimeException('A paginação deve manter filtros, intervalos e limites coerentes.');
+}
+if ($bruno->contactPage(['q'=>'Contacto de lead privado'], 1)['total'] !== 0) {
+    throw new RuntimeException('A contagem não pode incluir contactos privados.');
+}
+echo "OK CRM: contagem, páginas de contactos, limites e privacidade\n";
