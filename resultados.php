@@ -342,9 +342,40 @@ function clear_bh_override(PDO $pdo, int $targetUserId, string $workDate, int $a
     $logOverrideStmt->execute([$targetUserId, $workDate, (int) $existing['bh_minutes'], 0, 'Override removido (valor automático)', $actorUserId]);
 }
 
+// Recover the two confirmed misclassified clock-outs by matching both punches in each shift.
 // An exit after midnight closes the immediately preceding entry on the previous day.
 $pdo->exec(<<<'SQL'
 CREATE TEMP VIEW results_time_entries AS
+WITH corrected_entries AS (
+    SELECT te.id, te.user_id, te.occurred_at, te.validated_at,
+        CASE WHEN te.entry_type = 'entrada'
+            AND te.occurred_at >= '2026-12-10 00:00:00'
+            AND te.occurred_at < '2026-12-10 00:02:00'
+            AND EXISTS (
+                SELECT 1 FROM users u
+                WHERE u.id = te.user_id
+                    AND (
+                        (u.user_number = '028' AND substr(te.occurred_at, 12, 5) = '00:00')
+                        OR (u.user_number = '010' AND substr(te.occurred_at, 12, 5) = '00:01')
+                    )
+            )
+            AND (
+                SELECT CASE WHEN previous.entry_type = 'entrada' THEN substr(previous.occurred_at, 1, 16) END
+                FROM shopfloor_time_entries previous
+                WHERE previous.user_id = te.user_id
+                    AND previous.occurred_at >= '2026-12-09 00:00:00'
+                    AND (previous.occurred_at < te.occurred_at
+                        OR (previous.occurred_at = te.occurred_at AND previous.id < te.id))
+                ORDER BY previous.occurred_at DESC, previous.id DESC
+                LIMIT 1
+            ) = CASE substr(te.occurred_at, 12, 5)
+                WHEN '00:00' THEN '2026-12-09 13:49'
+                WHEN '00:01' THEN '2026-12-09 14:00'
+            END
+            THEN 'saida' ELSE te.entry_type
+        END AS entry_type
+    FROM shopfloor_time_entries te
+)
 SELECT te.*,
     CASE WHEN te.entry_type = 'saida' THEN COALESCE((
         SELECT CASE WHEN previous.entry_type = 'entrada' THEN date(previous.occurred_at) END
@@ -356,7 +387,7 @@ SELECT te.*,
         ORDER BY previous.occurred_at DESC, previous.id DESC
         LIMIT 1
     ), date(te.occurred_at)) ELSE date(te.occurred_at) END AS work_date
-FROM shopfloor_time_entries te
+FROM corrected_entries te
 SQL
 );
 
@@ -381,7 +412,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
         }
 
         if ($entryId > 0) {
-            $entryStmt = $pdo->prepare('SELECT id, occurred_at, entry_type FROM shopfloor_time_entries WHERE id = ? LIMIT 1');
+            $entryStmt = $pdo->prepare('SELECT effective.id, effective.occurred_at, effective.entry_type, raw.entry_type AS recorded_type
+                FROM results_time_entries effective
+                JOIN shopfloor_time_entries raw ON raw.id = effective.id
+                WHERE effective.id = ? LIMIT 1');
             $entryStmt->execute([$entryId]);
             $entryRow = $entryStmt->fetch(PDO::FETCH_ASSOC);
             if (!$entryRow) {
@@ -408,7 +442,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
             }
 
             $entryType = $requestedType !== '' ? $requestedType : (string) $entryRow['entry_type'];
-            $typeChanged = $entryType !== $entryRow['entry_type'];
+            $typeChanged = $entryType !== $entryRow['recorded_type'];
             $newOccurredAt = $newTime === substr((string) $entryRow['occurred_at'], 11, 5)
                 ? (string) $entryRow['occurred_at']
                 : $resolvedDate . ' ' . $newTime . ':00';
@@ -427,7 +461,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
                 'entry_id' => $entryId,
                 'new_time' => $newTime,
                 'entry_date' => $resolvedDate,
-                'previous_entry_type' => $entryRow['entry_type'],
+                'previous_entry_type' => $entryRow['recorded_type'],
                 'entry_type' => $entryType,
             ]);
 
@@ -1311,7 +1345,7 @@ require __DIR__ . '/partials/header.php';
 
     .results-validation-modal-entry-grid {
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 0.55rem;
     }
 
@@ -1605,7 +1639,8 @@ require __DIR__ . '/partials/header.php';
             </div>
             <div class="modal-body">
                 <div class="alert alert-info py-2 px-3 small d-none js-row-validation-absence-info"></div>
-                <div class="results-validation-modal-entry-grid mb-3 js-row-validation-entries"></div>
+                <div class="results-validation-modal-entry-grid mb-2 js-row-validation-entries"></div>
+                <button type="button" class="btn btn-sm btn-outline-secondary mb-3 js-row-validation-more-entries">Mais picagens</button>
                 <div class="row g-2">
                     <div class="col-md-4">
                         <label class="form-label">Tempo BH (±HH:MM)</label>
@@ -1641,6 +1676,7 @@ require __DIR__ . '/partials/header.php';
         const validationModal = new bootstrap.Modal(validationModalElement);
         const contextEl = validationModalElement.querySelector('.js-row-validation-context');
         const entriesRoot = validationModalElement.querySelector('.js-row-validation-entries');
+        const moreEntriesButton = validationModalElement.querySelector('.js-row-validation-more-entries');
         const bhInput = validationModalElement.querySelector('.js-row-validation-bh');
         const absenceInfo = validationModalElement.querySelector('.js-row-validation-absence-info');
         const saveButton = validationModalElement.querySelector('.js-row-validation-save');
@@ -1677,14 +1713,30 @@ require __DIR__ . '/partials/header.php';
 
         const renderEntries = (row) => {
             entriesRoot.innerHTML = '';
-            row.querySelectorAll('.js-entry-time').forEach((input) => {
+            const inputs = Array.from(row.querySelectorAll('.js-entry-time'));
+            const lastUsedSlot = inputs.reduce((last, input) => input.value ? Number(input.dataset.slotIndex) : last, 0);
+            let visibleSlots = Math.max(2, Math.ceil(lastUsedSlot / 2) * 2);
+            moreEntriesButton.hidden = inputs.length <= visibleSlots;
+            moreEntriesButton.onclick = () => {
+                visibleSlots += 2;
+                Array.from(entriesRoot.children).forEach((field, index) => {
+                    field.hidden = index >= visibleSlots;
+                });
+                moreEntriesButton.hidden = inputs.length <= visibleSlots;
+            };
+            inputs.forEach((input) => {
                 const slot = Number(input.dataset.slotIndex || '0');
                 const prefix = slot % 2 === 1 ? 'Entrada' : 'Saída';
                 const order = Math.ceil(slot / 2);
                 const fieldWrap = document.createElement('div');
-                fieldWrap.innerHTML = `<label class="form-label">${prefix} ${order}</label>`;
+                fieldWrap.hidden = slot > visibleSlots;
+                const dayLabel = input.dataset.dayOffset === '1' ? ' · dia seguinte' : '';
+                const fieldId = `row-validation-entry-${slot}`;
+                fieldWrap.innerHTML = `<label class="form-label" for="${fieldId}">${prefix} ${order}${dayLabel}</label>`;
                 const field = document.createElement('input');
                 field.type = 'text';
+                field.id = fieldId;
+                field.inputMode = 'numeric';
                 field.className = 'form-control';
                 field.placeholder = '--:--';
                 field.value = (input.value || '').trim();
@@ -1707,6 +1759,11 @@ require __DIR__ . '/partials/header.php';
                 });
                 fieldWrap.appendChild(field);
                 if (Number(input.dataset.entryId || '0') > 0) {
+                    const options = document.createElement('details');
+                    options.className = 'mt-1 small';
+                    const summary = document.createElement('summary');
+                    summary.textContent = 'Alterar tipo';
+                    options.appendChild(summary);
                     const type = document.createElement('select');
                     type.className = 'form-select form-select-sm mt-1';
                     type.setAttribute('aria-label', `Tipo de picagem · ${prefix} ${order}`);
@@ -1720,7 +1777,8 @@ require __DIR__ . '/partials/header.php';
                             bhInput.value = row.querySelector('.js-results-bh-input')?.dataset.autoBh || '';
                         }
                     });
-                    fieldWrap.appendChild(type);
+                    options.appendChild(type);
+                    fieldWrap.appendChild(options);
                 }
                 entriesRoot.appendChild(fieldWrap);
             });
@@ -1747,7 +1805,9 @@ require __DIR__ . '/partials/header.php';
             const currentCode = (row.dataset.currentCode || defaultDayOption?.absence_code || (absenceReasonCatalog[0]?.absence_code || '')).trim();
             const currentMinutes = parseInt(row.dataset.currentMinutes || defaultDayOption?.default_minutes || '0', 10);
             const defaultDuration = `${String(Math.floor(currentMinutes / 60)).padStart(2, '0')}:${String(currentMinutes % 60).padStart(2, '0')}`;
-            createAbsenceLine(currentCode, defaultDuration);
+            if (currentMinutes > 0 || defaultDayOption) {
+                createAbsenceLine(currentCode, defaultDuration);
+            }
 
             absenceFieldsRow?.classList.remove('d-none');
             absenceHelp?.classList.remove('d-none');
