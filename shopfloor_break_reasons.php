@@ -356,38 +356,6 @@ require __DIR__ . '/partials/header.php';
                                 </form>
                             </td>
                         </tr>
-
-                        <tr class="d-none">
-                            <td colspan="8">
-                                <div class="modal fade" id="<?= h($modalId) ?>" tabindex="-1" aria-hidden="true">
-                                    <div class="modal-dialog modal-lg modal-dialog-scrollable">
-                                        <div class="modal-content">
-                                            <div class="modal-header">
-                                                <h5 class="modal-title">Editar registo #<?= (int) $entry['id'] ?></h5>
-                                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
-                                            </div>
-                                            <form method="post">
-                                                <div class="modal-body">
-                                                    <input type="hidden" name="action" value="update_entry">
-                                                    <input type="hidden" name="entry_id" value="<?= (int) $entry['id'] ?>">
-                                                    <div class="row g-2">
-                                                        <div class="col-md-6"><label class="form-label">Utilizador</label><select name="user_id" class="form-select"><?php foreach ($users as $listUser): ?><option value="<?= (int) $listUser['id'] ?>" <?= (int) $entry['user_id'] === (int) $listUser['id'] ? 'selected' : '' ?>><?= h((string) $listUser['name']) ?></option><?php endforeach; ?></select></div>
-                                                        <div class="col-md-6"><label class="form-label">Motivo</label><select name="break_reason_id" class="form-select"><?php foreach ($reasons as $reason): ?><option value="<?= (int) $reason['id'] ?>" <?= (int) $entry['break_reason_id'] === (int) $reason['id'] ? 'selected' : '' ?>><?= h((string) $reason['code']) ?> | <?= h((string) $reason['label']) ?></option><?php endforeach; ?></select></div>
-                                                        <div class="col-md-6"><label class="form-label">Início</label><input type="datetime-local" name="started_at" class="form-control" value="<?= h(date('Y-m-d\TH:i', strtotime((string) $entry['started_at']))) ?>"></div>
-                                                        <div class="col-md-6"><label class="form-label">Fim</label><input type="datetime-local" name="ended_at" class="form-control" value="<?= !empty($entry['ended_at']) ? h(date('Y-m-d\TH:i', strtotime((string) $entry['ended_at']))) : '' ?>"></div>
-                                                        <div class="col-12"><label class="form-label">Comentário</label><input type="text" name="comment" class="form-control" value="<?= h((string) ($entry['comment'] ?? '')) ?>"></div>
-                                                    </div>
-                                                </div>
-                                                <div class="modal-footer">
-                                                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
-                                                    <button type="submit" class="btn btn-primary">Guardar alterações</button>
-                                                </div>
-                                            </form>
-                                        </div>
-                                    </div>
-                                </div>
-                            </td>
-                        </tr>
                     <?php endforeach; ?>
                 </tbody>
             </table>
@@ -411,5 +379,36 @@ require __DIR__ . '/partials/header.php';
         <?php endif; ?>
     </div>
 </section>
+
+<?php foreach ($entries as $entry): ?>
+    <?php $modalId = 'editBreakEntryModal' . (int) $entry['id']; ?>
+    <div class="modal fade" id="<?= h($modalId) ?>" tabindex="-1" aria-labelledby="<?= h($modalId) ?>Label" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="<?= h($modalId) ?>Label">Editar registo #<?= (int) $entry['id'] ?></h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <form method="post">
+                    <div class="modal-body">
+                        <input type="hidden" name="action" value="update_entry">
+                        <input type="hidden" name="entry_id" value="<?= (int) $entry['id'] ?>">
+                        <div class="row g-2">
+                            <div class="col-md-6"><label class="form-label">Utilizador</label><select name="user_id" class="form-select"><?php foreach ($users as $listUser): ?><option value="<?= (int) $listUser['id'] ?>" <?= (int) $entry['user_id'] === (int) $listUser['id'] ? 'selected' : '' ?>><?= h((string) $listUser['name']) ?></option><?php endforeach; ?></select></div>
+                            <div class="col-md-6"><label class="form-label">Motivo</label><select name="break_reason_id" class="form-select"><?php foreach ($reasons as $reason): ?><option value="<?= (int) $reason['id'] ?>" <?= (int) $entry['break_reason_id'] === (int) $reason['id'] ? 'selected' : '' ?>><?= h((string) $reason['code']) ?> | <?= h((string) $reason['label']) ?></option><?php endforeach; ?></select></div>
+                            <div class="col-md-6"><label class="form-label">Início</label><input type="datetime-local" name="started_at" class="form-control" value="<?= h(date('Y-m-d\TH:i', strtotime((string) $entry['started_at']))) ?>"></div>
+                            <div class="col-md-6"><label class="form-label">Fim</label><input type="datetime-local" name="ended_at" class="form-control" value="<?= !empty($entry['ended_at']) ? h(date('Y-m-d\TH:i', strtotime((string) $entry['ended_at']))) : '' ?>"></div>
+                            <div class="col-12"><label class="form-label">Comentário</label><input type="text" name="comment" class="form-control" value="<?= h((string) ($entry['comment'] ?? '')) ?>"></div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+                        <button type="submit" class="btn btn-primary">Guardar alterações</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+<?php endforeach; ?>
 
 <?php require __DIR__ . '/partials/footer.php';
