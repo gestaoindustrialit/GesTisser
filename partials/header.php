@@ -189,7 +189,7 @@ header('Content-Type: text/html; charset=UTF-8');
                         <summary><span><i class="bi bi-bullseye"></i>CRM</span><i class="bi bi-chevron-down gt-nav-chevron"></i></summary>
                         <div class="gt-nav-submenu">
                             <?php foreach ([
-                                'dashboard'=>['Dashboard','bi-grid-1x2'],'day'=>['Meu Dia','bi-sun'],'leads'=>['Leads','bi-person-plus'],'pipeline'=>['Pipeline','bi-kanban'],'customers'=>['Clientes','bi-buildings'],'contacts'=>['Contactos','bi-person-vcard'],'projects'=>['Projetos','bi-folder2-open'],'activities'=>['Atividades','bi-lightning'],'agenda'=>['Agenda','bi-calendar3'],'tasks'=>['Tarefas','bi-check2-square'],'reports'=>['Relatórios','bi-graph-up'],'settings'=>['Configurações','bi-gear']
+                                'dashboard'=>['Dashboard','bi-grid-1x2'],'day'=>['Meu Dia','bi-sun'],'leads'=>['Leads','bi-person-plus'],'pipeline'=>['Pipeline','bi-kanban'],'contacts'=>['Contactos','bi-person-vcard'],'agenda'=>['Agenda','bi-calendar3'],'reports'=>['Relatórios','bi-graph-up'],'settings'=>['Configurações','bi-gear']
                             ] as $crmView=>$crmItem): ?>
                                 <a class="<?= $isCurrentFile('crm.php') && (string)($_GET['view']??'dashboard')===$crmView ? 'is-active' : '' ?>" href="crm.php?view=<?=h($crmView)?>"><i class="bi <?=h($crmItem[1])?>"></i><span><?=h($crmItem[0])?></span></a>
                             <?php endforeach; ?>
@@ -334,7 +334,7 @@ header('Content-Type: text/html; charset=UTF-8');
             <?php endif; ?>
             <div class="gt-top-actions">
                 <?php if ($showCrmMenu): ?>
-                    <a class="btn btn-sm btn-outline-secondary position-relative" href="crm.php?view=day" aria-label="<?= $navbarCrmReminderCount ?> lembretes CRM">
+                    <a class="btn btn-sm btn-outline-secondary position-relative" href="crm.php?view=agenda" aria-label="<?= $navbarCrmReminderCount ?> lembretes CRM">
                         <i class="bi bi-bell"></i><span class="d-none d-md-inline"> CRM</span>
                         <?php if ($navbarCrmReminderCount): ?><span class="position-absolute top-0 start-100 translate-middle badge rounded-pill text-bg-danger"><?= $navbarCrmReminderCount ?></span><?php endif; ?>
                     </a>

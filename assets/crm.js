@@ -1,5 +1,21 @@
 (function () {
   'use strict';
+  var activityModal = document.getElementById('activityModal');
+  if (activityModal) {
+    activityModal.addEventListener('show.bs.modal', function (event) {
+      var details = event.relatedTarget && event.relatedTarget.getAttribute('data-crm-activity');
+      var form = activityModal.querySelector('form');
+      form.reset();
+      form.elements.action.value = details ? 'edit_activity' : 'save_activity';
+      activityModal.querySelector('.modal-title').textContent = details ? 'Editar atividade' : 'Nova atividade';
+      if (details) {
+        var activity = JSON.parse(details);
+        Object.keys(activity).forEach(function (field) {
+          form.elements[field].value = activity[field];
+        });
+      }
+    });
+  }
   var dragged = null;
   document.querySelectorAll('.crm-deal').forEach(function (card) {
     card.addEventListener('dragstart', function () { dragged = card; card.classList.add('is-dragging'); });
