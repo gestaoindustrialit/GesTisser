@@ -561,18 +561,19 @@ function initResultsPage() {
 
         const sortedEntries = entryInputs
             .map((input) => ({
-                slotIndex: Number(input.dataset.slotIndex || '0'),
-                time: (input.value || '').trim()
+                type: input.dataset.entryType || (Number(input.dataset.slotIndex) % 2 === 1 ? 'entrada' : 'saida'),
+                time: (input.value || '').trim(),
+                dayOffset: Number(input.dataset.dayOffset || '0')
             }))
             .filter((entry) => /^([01]\d|2[0-3]):([0-5]\d)$/.test(entry.time))
-            .sort((a, b) => a.slotIndex - b.slotIndex);
+            .sort((a, b) => a.dayOffset - b.dayOffset || a.time.localeCompare(b.time));
 
         let openSeconds = null;
         let effectiveSeconds = 0;
         sortedEntries.forEach((entry) => {
             const [hours, minutes] = entry.time.split(':').map(Number);
-            const currentSeconds = (hours * 3600) + (minutes * 60);
-            if (entry.slotIndex % 2 === 1) {
+            const currentSeconds = (entry.dayOffset * 86400) + (hours * 3600) + (minutes * 60);
+            if (entry.type === 'entrada') {
                 openSeconds = currentSeconds;
             } else if (openSeconds !== null && currentSeconds > openSeconds) {
                 effectiveSeconds += currentSeconds - openSeconds;
@@ -679,16 +680,7 @@ function initResultsPage() {
 
     const refreshRowsWithOpenEntries = () => {
         document.querySelectorAll('.js-results-row').forEach((row) => {
-            const entryInputsInRow = Array.from(row.querySelectorAll('.js-entry-time'));
-            const validEntries = entryInputsInRow
-                .map((input) => ({
-                    slotIndex: Number(input.dataset.slotIndex || '0'),
-                    time: (input.value || '').trim()
-                }))
-                .filter((entry) => /^([01]\d|2[0-3]):([0-5]\d)$/.test(entry.time))
-                .sort((a, b) => a.slotIndex - b.slotIndex);
-
-            if (validEntries.length && validEntries.length % 2 === 1) {
+            if (row.dataset.workDate === getTodayLocalDate()) {
                 recalculateRow(row);
             }
         });
