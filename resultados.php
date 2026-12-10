@@ -1529,7 +1529,7 @@ require __DIR__ . '/partials/header.php';
                         <?php for ($entryIdx = 0; $entryIdx < $maxEntryCount; $entryIdx++): ?>
                             <?php $entryPoint = $row['entry_slots'][$entryIdx] ?? null; ?>
                             <td class="results-entry-col">
-                                <span class="results-entry-display js-results-entry-display"><?= h((string) ($entryPoint['time'] ?? '--:--')) ?></span><?php if (!empty($entryPoint['next_day'])): ?> <small class="text-muted" title="Dia seguinte">+1 dia</small><?php endif; ?>
+                                <span class="results-entry-display js-results-entry-display"><?= h((string) ($entryPoint['time'] ?? '--:--')) ?></span>
                                 <?php if ($canValidateResults): ?>
                                     <input
                                         type="hidden"
