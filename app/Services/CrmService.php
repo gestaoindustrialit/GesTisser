@@ -19,8 +19,82 @@ class CrmService
         return ['('.$alias.'.visibility="shared" OR '.$alias.'.created_by=? OR '.$alias.'.assigned_to=?)',[(int)$this->user['id'],(int)$this->user['id']]];
     }
     public function leads(): array { list($w,$p)=$this->visibilitySql(); $s=$this->pdo->prepare('SELECT l.*,u.name assigned_name FROM crm_leads l LEFT JOIN users u ON u.id=l.assigned_to WHERE '.$w.' ORDER BY l.updated_at DESC');$s->execute($p);return $s->fetchAll(); }
+    public function contacts(): array
+    {
+        list($visibility, $params) = $this->visibilitySql();
+        $sql = 'SELECT c.name, c.job_title, c.email, c.phone, c.mobile,
+                       COALESCE(e.name,l.company) company, "CRM" source
+                  FROM crm_contacts c
+                  LEFT JOIN erp_customers e ON e.id=c.customer_id
+                  LEFT JOIN crm_leads l ON l.id=c.lead_id
+                 WHERE (c.lead_id IS NULL OR '.$visibility.')';
+        if (!$this->isAdmin()) {
+            $sql .= ' AND (c.lead_id IS NOT NULL OR c.created_by=?)';
+            $params[] = (int)$this->user['id'];
+        }
+        if (gt_erp_user_can($this->pdo, $this->user, 'erp.view') &&
+            gt_erp_user_can($this->pdo, $this->user, 'erp.customers')) {
+            $sql .= ' UNION ALL
+                SELECT contact_name, NULL, email, phone, mobile, name, "ERP"
+                  FROM erp_customers
+                 WHERE COALESCE(NULLIF(TRIM(contact_name), ""), NULLIF(TRIM(email), ""),
+                                NULLIF(TRIM(phone), ""), NULLIF(TRIM(mobile), "")) IS NOT NULL';
+        }
+        $stmt = $this->pdo->prepare('SELECT * FROM ('.$sql.') ORDER BY name COLLATE NOCASE, company COLLATE NOCASE');
+        $stmt->execute($params);
+        return $stmt->fetchAll();
+    }
+
+    public function opportunityReport(): array
+    {
+        return $this->pdo->query('SELECT stage, COUNT(*) total, SUM(estimated_value) value,
+                                        SUM(estimated_value * probability / 100.0) weighted
+                                   FROM crm_opportunities GROUP BY stage')->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+    }
+
+    public function leadVisibility(): string
+    {
+        $stmt = $this->pdo->prepare('SELECT leads_visibility FROM crm_user_settings WHERE user_id=?');
+        $stmt->execute([(int)$this->user['id']]);
+        return (string)($stmt->fetchColumn() ?: 'private');
+    }
+
+    public function saveLeadVisibility(string $visibility)
+    {
+        if (!in_array($visibility, ['private', 'shared'], true)) {
+            throw new RuntimeException('Escolha uma visibilidade válida.');
+        }
+        $uid = (int)$this->user['id'];
+        $this->pdo->beginTransaction();
+        try {
+            $this->pdo->prepare('INSERT OR IGNORE INTO crm_user_settings(user_id) VALUES (?)')->execute([$uid]);
+            $this->pdo->prepare('UPDATE crm_user_settings SET leads_visibility=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?')->execute([$visibility, $uid]);
+            $this->pdo->commit();
+        } catch (Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    public function staleDays(): int
+    {
+        return (int)$this->pdo->query("SELECT value FROM crm_settings WHERE key='crm_stale_lead_days'")->fetchColumn();
+    }
+
+    public function saveStaleDays(string $days)
+    {
+        if (!$this->isAdmin()) {
+            throw new RuntimeException('Só um administrador do CRM pode alterar este prazo.');
+        }
+        if (filter_var($days, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]) === false) {
+            throw new RuntimeException('Indique um número inteiro positivo de dias.');
+        }
+        $stmt = $this->pdo->prepare("UPDATE crm_settings SET value=?, updated_by=?, updated_at=CURRENT_TIMESTAMP WHERE key='crm_stale_lead_days'");
+        $stmt->execute([$days, (int)$this->user['id']]);
+    }
+
     public function dashboard(): array {
-        list($w,$p)=$this->visibilitySql('l'); $stale=(int)$this->pdo->query("SELECT value FROM crm_settings WHERE key='crm_stale_lead_days'")->fetchColumn();
+        list($w,$p)=$this->visibilitySql('l'); $stale=$this->staleDays();
         $q=$this->pdo->prepare('SELECT COUNT(*) total, SUM(CASE WHEN status NOT IN ("WON","LOST","CONVERTED") THEN 1 ELSE 0 END) active, SUM(CASE WHEN date(created_at)>=date("now","start of month") THEN 1 ELSE 0 END) new_month, SUM(CASE WHEN status NOT IN ("WON","LOST","CONVERTED") AND julianday("now")-julianday(COALESCE(last_activity_at,created_at))>=? THEN 1 ELSE 0 END) stale FROM crm_leads l WHERE '.$w);$q->execute(array_merge([$stale],$p));$leads=$q->fetch();
         $opp=$this->pdo->query('SELECT COUNT(CASE WHEN stage NOT IN ("WON","LOST") THEN 1 END) open_count, COALESCE(SUM(CASE WHEN stage NOT IN ("WON","LOST") THEN estimated_value ELSE 0 END),0) pipeline, COALESCE(SUM(CASE WHEN stage NOT IN ("WON","LOST") THEN estimated_value*probability/100.0 ELSE 0 END),0) weighted, COUNT(CASE WHEN stage="WON" THEN 1 END) won, COUNT(CASE WHEN stage="LOST" THEN 1 END) lost FROM crm_opportunities')->fetch();
         $uid=(int)$this->user['id'];$a=$this->pdo->prepare('SELECT COUNT(CASE WHEN status="PENDING" THEN 1 END) pending, COUNT(CASE WHEN status="PENDING" AND type="TASK" THEN 1 END) pending_tasks, COUNT(CASE WHEN status="PENDING" AND datetime(COALESCE(due_datetime,start_datetime))<datetime(?) THEN 1 END) overdue FROM crm_activities WHERE assigned_to=?');$a->execute([date("Y-m-d H:i:s"),$uid]);
@@ -29,7 +103,7 @@ class CrmService
     public function activities(): array {$s=$this->pdo->prepare('SELECT a.*,u.name creator_name FROM crm_activities a LEFT JOIN users u ON u.id=a.created_by WHERE a.assigned_to=? ORDER BY CASE WHEN a.completed_at IS NULL THEN 0 ELSE 1 END,due_datetime');$s->execute([(int)$this->user['id']]);return $s->fetchAll();}
     public function saveLead(array $d): int {
         $uid=(int)$this->user['id'];$assigned=(int)($d['assigned_to']??$uid);if(!$this->isAdmin())$assigned=$uid;
-        $setting=$this->pdo->prepare('SELECT leads_visibility FROM crm_user_settings WHERE user_id=?');$setting->execute([$uid]);$visibility=(string)($setting->fetchColumn()?:'private');
+        $visibility=$this->leadVisibility();
         $s=$this->pdo->prepare('INSERT INTO crm_leads(company,contact_name,email,phone,mobile,website,tax_number,country,district,locality,source,status,priority,potential,estimated_value,probability,segment,notes,expected_decision_date,created_by,assigned_to,visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
         $s->execute([trim((string)$d['company']),trim((string)($d['contact_name']??'')),trim((string)($d['email']??'')),trim((string)($d['phone']??'')),trim((string)($d['mobile']??'')),trim((string)($d['website']??'')),trim((string)($d['tax_number']??'')),trim((string)($d['country']??'')),trim((string)($d['district']??'')),trim((string)($d['locality']??'')),trim((string)($d['source']??'')),'NEW',(string)($d['priority']??'MEDIUM'),trim((string)($d['potential']??'')),(float)($d['estimated_value']??0),max(0,min(100,(int)($d['probability']??10))),trim((string)($d['segment']??'')),trim((string)($d['notes']??'')),trim((string)($d['expected_decision_date']??''))?:null,$uid,$assigned,$visibility]);
         $id=(int)$this->pdo->lastInsertId();$this->timeline('lead',$id,'CREATED','Lead criado');return $id;

@@ -27,6 +27,18 @@ $error = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && validate_csrf_or_abort(false)) {
     try {
         $action = (string)($_POST['action'] ?? '');
+        if ($action === 'save_preferences' || $action === 'save_stale_days') {
+            if ($action === 'save_preferences') {
+                $crm->saveLeadVisibility((string)($_POST['leads_visibility'] ?? ''));
+                $notice = 'Preferências guardadas.';
+            } else {
+                $crm->saveStaleDays((string)($_POST['stale_days'] ?? ''));
+                $notice = 'Prazo de inatividade guardado.';
+            }
+            $_SESSION['crm_activity_notice'] = $notice;
+            header('Location: crm.php?view=settings', true, 303);
+            exit;
+        }
         if ($action === 'save_lead') {
             $id = $crm->saveLead($_POST);
             header('Location: crm.php?view=leads&created='.$id);
@@ -78,6 +90,13 @@ $activities = in_array($view, ['dashboard', 'day', 'agenda'], true) ? $crm->acti
 if ($view === 'pipeline') {
     $opportunities = $pdo->query('SELECT o.*,COALESCE(c.name,o.company) company_name,u.name assigned_name FROM crm_opportunities o LEFT JOIN erp_customers c ON c.id=o.customer_id LEFT JOIN users u ON u.id=o.assigned_to ORDER BY o.updated_at DESC')->fetchAll();
 }
+$stages = ['NEW'=>'Novo','CONTACTED'=>'Contactado','QUALIFIED'=>'Qualificado','PROPOSAL'=>'Proposta','NEGOTIATION'=>'Negociação','WON'=>'Ganho','LOST'=>'Perdido'];
+if ($view === 'contacts') {
+    $contacts = $crm->contacts();
+}
+if ($view === 'reports') {
+    $report = $crm->opportunityReport();
+}
 $activityTypes = CrmService::ACTIVITY_TYPES;
 $pageTitle='CRM · '.(['dashboard'=>'Dashboard','day'=>'Meu Dia','leads'=>'Leads','pipeline'=>'Pipeline','contacts'=>'Contactos','agenda'=>'Agenda','reports'=>'Relatórios','settings'=>'Configurações'][$view]??'Comercial');$bodyClass='bg-light crm-page';require __DIR__.'/partials/header.php';
 $money=function($v){return number_format((float)$v,0,',','.').' €';};
@@ -92,13 +111,188 @@ $money=function($v){return number_format((float)$v,0,',','.').' €';};
  ['Leads ativos',$d['leads']['active'],'bi-person-lines-fill','leads'],['Novos este mês',$d['leads']['new_month'],'bi-sparkles','leads&filter=new'],['Oportunidades abertas',$d['opportunities']['open_count'],'bi-bullseye','pipeline'],['Pipeline total',$money($d['opportunities']['pipeline']),'bi-bar-chart-steps','pipeline'],['Pipeline ponderado',$money($d['opportunities']['weighted']),'bi-graph-up-arrow','pipeline'],['Negócios ganhos',$d['opportunities']['won'],'bi-trophy','pipeline&filter=won'],['Negócios perdidos',$d['opportunities']['lost'],'bi-x-circle','pipeline&filter=lost'],['Taxa conversão',(($d['opportunities']['won']+$d['opportunities']['lost'])?number_format($d['opportunities']['won']*100/($d['opportunities']['won']+$d['opportunities']['lost']),1,',','.'):0).'%','bi-percent','reports'],['Tarefas pendentes',$d['activities']['pending_tasks'],'bi-check2-square','agenda&filter=tasks'],['Atividades atrasadas',$d['activities']['overdue'],'bi-alarm','agenda&filter=overdue'],['Leads esquecidos',$d['leads']['stale'],'bi-exclamation-triangle','leads&filter=stale']
  ] as $k):?><a class="crm-kpi" href="crm.php?view=<?=h($k[3])?>"><i class="bi <?=$k[2]?>"></i><strong><?=$k[1]?></strong><b><?=h((string)$k[0])?></b><span>Explorar <i class="bi bi-arrow-right"></i></span></a><?php endforeach;?>
 </section>
-<div class="crm-grid"><section class="crm-panel"><header><div><small>AGENDA COMERCIAL</small><h3>O que precisa da sua atenção</h3></div><a href="crm.php?view=day">Ver Meu Dia</a></header><?php foreach(array_slice($activities,0,6) as $a):?><div class="crm-agenda-row <?=empty($a['completed_at'])&&$a['due_datetime']<date('Y-m-d H:i:s')?'is-overdue':''?>"><time><?=h($a['due_datetime']?date('H:i',strtotime($a['due_datetime'])):'—')?></time><i class="bi bi-<?=($a['type']==='CALL'?'telephone':($a['type']==='MEETING'?'people':'check2-circle'))?>"></i><div><strong><?=h($a['title'])?></strong><small><?=h($a['type'])?> · <?=h((string)$a['due_datetime'])?></small></div></div><?php endforeach;if(!$activities):?><div class="crm-empty">Sem atividades. Crie o primeiro contacto comercial.</div><?php endif;?></section><section class="crm-panel"><header><div><small>FORECAST</small><h3>Previsão ponderada</h3></div></header><div class="crm-forecast"><div><span>Este mês</span><b><?=$money($d['opportunities']['weighted'])?></b></div><div class="crm-donut" style="--value:<?=min(100,(int)($d['opportunities']['pipeline']?($d['opportunities']['weighted']/$d['opportunities']['pipeline']*100):0))?>"><span><?=($d['opportunities']['pipeline']?round($d['opportunities']['weighted']/$d['opportunities']['pipeline']*100):0)?>%</span></div></div><p class="text-muted small">Calculado de forma transparente: valor estimado × probabilidade.</p></section></div>
+<div class="crm-grid"><section class="crm-panel"><header><div><small>AGENDA COMERCIAL</small><h3>O que precisa da sua atenção</h3></div><a href="crm.php?view=day">Ver Meu Dia</a></header><?php foreach(array_slice($activities,0,6) as $a):?><div class="crm-agenda-row <?=empty($a['completed_at'])&&$a['due_datetime']<date('Y-m-d H:i:s')?'is-overdue':''?>"><time><?=h($a['due_datetime']?date('H:i',strtotime($a['due_datetime'])):'—')?></time><i class="bi bi-<?=($a['type']==='CALL'?'telephone':($a['type']==='MEETING'?'people':'check2-circle'))?>"></i><div><strong><?=h($a['title'])?></strong><small><?=h($a['type'])?> · <?=h((string)$a['due_datetime'])?></small></div></div><?php endforeach;if(!$activities):?><div class="crm-empty">Sem atividades. Crie o primeiro contacto comercial.</div><?php endif;?></section><section class="crm-panel"><header><div><small>FORECAST</small><h3>Previsão ponderada</h3></div></header><div class="crm-forecast"><div><span>Oportunidades abertas</span><b><?=$money($d['opportunities']['weighted'])?></b></div><div class="crm-donut" style="--value:<?=min(100,(int)($d['opportunities']['pipeline']?($d['opportunities']['weighted']/$d['opportunities']['pipeline']*100):0))?>"><span><?=($d['opportunities']['pipeline']?round($d['opportunities']['weighted']/$d['opportunities']['pipeline']*100):0)?>%</span></div></div><p class="text-muted small">Calculado de forma transparente: valor estimado × probabilidade.</p></section></div>
 <?php elseif ($view === 'day' || $view === 'agenda'): ?>
-<?php require __DIR__.'/partials/crm_agenda.php'; ?>
+<?php
+$now = time();
+$today = strtotime('today', $now);
+$tomorrow = strtotime('tomorrow', $now);
+$afterTomorrow = strtotime('+1 day', $tomorrow);
+$filters = ['' => 'Tudo', 'tasks' => 'Tarefas pendentes', 'overdue' => 'Atrasadas', 'completed' => 'Concluídas'];
+$groups = ['Atrasadas'=>[], 'Hoje'=>[], 'Amanhã'=>[], 'Próximas'=>[], 'Sem data'=>[], 'Concluídas'=>[]];
+
+foreach ($activities as $activity) {
+    $due = $activity['due_datetime'] ?: $activity['start_datetime'];
+    $when = $due ? strtotime($due) : false;
+    $pending = $activity['status'] === 'PENDING';
+    $completed = $activity['status'] === 'COMPLETED' || !empty($activity['completed_at']);
+    $overdue = $pending && $when !== false && $when < $now;
+    if ($view === 'day' && (!$pending || $when === false || $when >= $tomorrow)) {
+        continue;
+    }
+    if (($filter === 'tasks' && (!$pending || $activity['type'] !== 'TASK')) ||
+        ($filter === 'overdue' && !$overdue) ||
+        ($filter === 'completed' && !$completed)) {
+        continue;
+    }
+    $activity['agenda_time'] = $when;
+    if ($completed) {
+        $group = 'Concluídas';
+    } elseif ($overdue) {
+        $group = 'Atrasadas';
+    } elseif ($when === false) {
+        $group = 'Sem data';
+    } elseif ($when >= $today && $when < $tomorrow) {
+        $group = 'Hoje';
+    } elseif ($when >= $tomorrow && $when < $afterTomorrow) {
+        $group = 'Amanhã';
+    } else {
+        $group = 'Próximas';
+    }
+    $groups[$group][] = $activity;
+}
+?>
+<section class="crm-panel">
+    <header>
+        <h3><?=$view === 'day' ? 'Pendentes de hoje e atrasadas' : 'Atividades e tarefas'?></h3>
+        <?php if ($view === 'day'): ?>
+            <a href="crm.php?view=agenda">Abrir Agenda</a>
+        <?php endif; ?>
+    </header>
+    <?php if ($view === 'agenda'): ?>
+        <nav class="d-flex flex-wrap gap-2 mb-3" aria-label="Filtros da agenda">
+            <?php foreach ($filters as $key => $label): ?>
+                <a class="btn btn-sm <?=$key === $filter ? 'btn-primary' : 'btn-outline-secondary'?>"
+                   href="<?=h('crm.php?'.http_build_query(['view'=>'agenda', 'filter'=>$key]))?>"
+                   <?=$key === $filter ? 'aria-current="true"' : ''?>><?=h($label)?></a>
+            <?php endforeach; ?>
+        </nav>
+    <?php endif; ?>
+    <?php if (!array_filter($groups)): ?>
+        <p class="crm-empty">Sem atividades para mostrar.</p>
+    <?php endif; ?>
+    <?php foreach (array_filter($groups) as $group => $entries): ?>
+        <h4 class="crm-group-title"><?=h($group)?></h4>
+        <?php foreach ($entries as $activity): ?>
+            <?php
+            $activityId = (int)$activity['id'];
+            $deadline = $activity['due_datetime'] ? strtotime($activity['due_datetime']) : false;
+            $editData = [
+                'id' => $activityId,
+                'type' => $activity['type'],
+                'title' => $activity['title'],
+                'description' => (string)$activity['description'],
+                'due_datetime' => $deadline === false ? '' : date('Y-m-d\TH:i', $deadline),
+                'priority' => $activity['priority'],
+            ];
+            ?>
+            <article class="crm-task">
+                <time><?=h($activity['agenda_time'] === false ? '—' : date('d/m/Y H:i', $activity['agenda_time']))?></time>
+                <span class="crm-type"><?=h($activityTypes[$activity['type']] ?? $activity['type'])?></span>
+                <div>
+                    <strong><?=h($activity['title'])?></strong>
+                    <p><?=h((string)$activity['description'])?></p>
+                </div>
+                <div class="d-flex gap-2 flex-wrap">
+                    <?php if ($view === 'agenda'): ?>
+                        <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="modal"
+                                data-bs-target="#activityModal" data-crm-activity="<?=h(json_encode($editData) ?: '{}')?>">Editar</button>
+                    <?php endif; ?>
+                    <?php if ($activity['status'] === 'PENDING'): ?>
+                        <form method="post">
+                            <?=csrf_input()?>
+                            <input type="hidden" name="action" value="complete_activity">
+                            <input type="hidden" name="id" value="<?=$activityId?>">
+                            <button class="btn btn-sm btn-outline-success">Concluir</button>
+                        </form>
+                    <?php endif; ?>
+                </div>
+            </article>
+        <?php endforeach; ?>
+    <?php endforeach; ?>
+</section>
 <?php elseif($view==='leads'):?>
 <section class="crm-panel"><header><div><small>PROSPEÇÃO</small><h3><?=count($leads)?> leads acessíveis</h3></div><button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#leadModal">Novo lead</button></header><div class="table-responsive"><table class="table align-middle"><thead><tr><th>Empresa / contacto</th><th>Estado</th><th>Prioridade</th><th>Potencial</th><th>Responsável</th><th>Última interação</th></tr></thead><tbody><?php foreach($leads as $l):?><tr><td><strong><?=h($l['company'])?></strong><small class="d-block text-muted"><?=h($l['contact_name'].' · '.$l['email'])?></small></td><td><span class="crm-pill"><?=h($l['status'])?></span></td><td><?=h($l['priority'])?></td><td><?=$money($l['estimated_value'])?> · <?=$l['probability']?>%</td><td><?=h($l['assigned_name'])?></td><td><?=h((string)($l['last_activity_at']?:$l['created_at']))?></td></tr><?php endforeach;?></tbody></table></div></section>
 <?php elseif($view==='pipeline'):?>
-<div class="crm-kanban" data-crm-kanban><?php foreach(['NEW'=>'Novo','CONTACTED'=>'Contactado','QUALIFIED'=>'Qualificado','PROPOSAL'=>'Proposta','NEGOTIATION'=>'Negociação','WON'=>'Ganho','LOST'=>'Perdido'] as $stage=>$label):?><section class="crm-column" data-stage="<?=$stage?>"><header><span><?=$label?></span><b><?=count(array_filter($opportunities,function($o)use($stage){return $o['stage']===$stage;}))?></b></header><div class="crm-dropzone"><?php foreach($opportunities as $o):if($o['stage']!==$stage)continue;?><article class="crm-deal" draggable="true" data-id="<?=$o['id']?>"><small><?=h($o['company_name'])?></small><h4><?=h($o['title'])?></h4><strong><?=$money($o['estimated_value'])?></strong><div class="progress"><span style="width:<?=$o['probability']?>%"></span></div><footer><span><?=$o['probability']?>%</span><span><i class="bi bi-person"></i> <?=h($o['assigned_name'])?></span></footer></article><?php endforeach;?></div></section><?php endforeach;?></div>
+<div class="crm-kanban" data-crm-kanban><?php foreach($stages as $stage=>$label):?><section class="crm-column" data-stage="<?=$stage?>"><header><span><?=$label?></span><b><?=count(array_filter($opportunities,function($o)use($stage){return $o['stage']===$stage;}))?></b></header><div class="crm-dropzone"><?php foreach($opportunities as $o):if($o['stage']!==$stage)continue;?><article class="crm-deal" draggable="true" data-id="<?=$o['id']?>"><small><?=h($o['company_name'])?></small><h4><?=h($o['title'])?></h4><strong><?=$money($o['estimated_value'])?></strong><div class="progress"><span style="width:<?=$o['probability']?>%"></span></div><footer><span><?=$o['probability']?>%</span><span><i class="bi bi-person"></i> <?=h($o['assigned_name'])?></span></footer></article><?php endforeach;?></div></section><?php endforeach;?></div>
+<?php elseif ($view === 'contacts'): ?>
+    <section class="crm-panel">
+        <header><h3>Contactos comerciais</h3></header>
+        <?php if (!$contacts): ?>
+            <p class="crm-empty">Ainda não existem contactos acessíveis.</p>
+        <?php else: ?>
+            <div class="table-responsive">
+                <table class="table align-middle">
+                    <thead><tr><th>Contacto</th><th>Empresa</th><th>Email</th><th>Telefone</th><th>Telemóvel</th><th>Origem</th></tr></thead>
+                    <tbody>
+                    <?php foreach ($contacts as $contact): ?>
+                        <tr>
+                            <td><strong><?=h($contact['name'] ?: '—')?></strong>
+                                <?php if ($contact['job_title']): ?><div class="text-muted"><?=h($contact['job_title'])?></div><?php endif; ?>
+                            </td>
+                            <td><?=h($contact['company'] ?: '—')?></td>
+                            <td><?=h($contact['email'] ?: '—')?></td>
+                            <td><?=h($contact['phone'] ?: '—')?></td>
+                            <td><?=h($contact['mobile'] ?: '—')?></td>
+                            <td><?=h($contact['source'])?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        <?php endif; ?>
+    </section>
+<?php elseif ($view === 'settings'): ?>
+    <section class="crm-panel">
+        <header><h3>Preferências de prospeção</h3></header>
+        <form method="post">
+            <?=csrf_input()?>
+            <input type="hidden" name="action" value="save_preferences">
+            <?php $leadVisibility = $crm->leadVisibility(); ?>
+            <label class="form-label">Visibilidade dos meus novos leads
+                <select class="form-select mt-1" name="leads_visibility">
+                    <option value="private" <?=$leadVisibility === 'private' ? 'selected' : ''?>>Privada</option>
+                    <option value="shared" <?=$leadVisibility === 'shared' ? 'selected' : ''?>>Partilhada</option>
+                </select>
+            </label>
+            <button class="btn btn-primary ms-2">Guardar preferência</button>
+        </form>
+    </section>
+    <?php if ($crm->isAdmin()): ?>
+        <section class="crm-panel">
+            <header><h3>Inatividade de leads</h3></header>
+            <form method="post">
+                <?=csrf_input()?>
+                <input type="hidden" name="action" value="save_stale_days">
+                <label class="form-label">Dias sem atividade
+                    <input class="form-control mt-1" name="stale_days" type="number" min="1" required value="<?=$crm->staleDays()?>">
+                </label>
+                <button class="btn btn-primary ms-2">Guardar prazo</button>
+            </form>
+        </section>
+    <?php endif; ?>
+<?php elseif ($view === 'reports'): ?>
+    <section class="crm-panel">
+        <header><h3>Oportunidades por fase</h3></header>
+        <?php
+        $won = (int)($report['WON']['total'] ?? 0);
+        $lost = (int)($report['LOST']['total'] ?? 0);
+        ?>
+        <p>Taxa de fecho <?=($won + $lost) ? h(number_format(100 * $won / ($won + $lost), 1, ',', '.').'%') : '—'?></p>
+        <div class="table-responsive">
+            <table class="table align-middle">
+                <thead><tr><th>Fase</th><th>Oportunidades</th><th>Valor estimado</th><th>Previsão ponderada</th></tr></thead>
+                <tbody>
+                <?php foreach ($stages as $stage => $label): ?>
+                    <tr><th scope="row"><?=h($label)?></th>
+                        <td><?=(int)($report[$stage]['total'] ?? 0)?></td>
+                        <td><?=$money($report[$stage]['value'] ?? 0)?></td>
+                        <td><?=in_array($stage, ['WON', 'LOST'], true) ? '—' : $money($report[$stage]['weighted'] ?? 0)?></td></tr>
+                <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+    </section>
 <?php else:?>
 <section class="crm-panel crm-empty-state"><i class="bi bi-cone-striped"></i><h3><?=h(str_replace('CRM · ','',$pageTitle))?></h3><p>Esta área partilha o modelo central do CRM e está pronta para evolução sem duplicar dados do ERP.</p><a class="btn btn-primary" href="crm.php">Voltar ao dashboard</a></section>
 <?php endif;?>
