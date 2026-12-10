@@ -19,30 +19,76 @@ class CrmService
         return ['('.$alias.'.visibility="shared" OR '.$alias.'.created_by=? OR '.$alias.'.assigned_to=?)',[(int)$this->user['id'],(int)$this->user['id']]];
     }
     public function leads(): array { list($w,$p)=$this->visibilitySql(); $s=$this->pdo->prepare('SELECT l.*,u.name assigned_name FROM crm_leads l LEFT JOIN users u ON u.id=l.assigned_to WHERE '.$w.' ORDER BY l.updated_at DESC');$s->execute($p);return $s->fetchAll(); }
-    public function contacts(): array
+    public function canManage(): bool
     {
-        list($visibility, $params) = $this->visibilitySql();
-        $sql = 'SELECT c.name, c.job_title, c.email, c.phone, c.mobile,
-                       COALESCE(e.name,l.company) company, "CRM" source
-                  FROM crm_contacts c
-                  LEFT JOIN erp_customers e ON e.id=c.customer_id
-                  LEFT JOIN crm_leads l ON l.id=c.lead_id
-                 WHERE (c.lead_id IS NULL OR '.$visibility.')';
-        if (!$this->isAdmin()) {
-            $sql .= ' AND (c.lead_id IS NOT NULL OR c.created_by=?)';
-            $params[] = (int)$this->user['id'];
+        return $this->canView() && ($this->isAdmin() || gt_erp_user_can($this->pdo, $this->user, 'crm.manage'));
+    }
+
+    public function contacts(string $search, int $page, string $sector = '', string $country = ''): array
+    {
+        list($visibility, $parameters) = $this->visibilitySql();
+        $countrySql = "COALESCE(NULLIF(trim(c.country), ''), NULLIF(trim(l.country), ''), trim(customer.country))";
+        $query = $this->pdo->prepare(
+            'SELECT c.*, COALESCE(c.company, customer.name, l.company) AS company_name, '.$countrySql.' AS company_country
+             FROM crm_contacts c
+             LEFT JOIN crm_leads l ON l.id = c.lead_id
+             LEFT JOIN erp_customers customer ON customer.id = c.customer_id
+             WHERE (c.lead_id IS NULL OR ' . $visibility . ')
+               AND (? = \'\' OR instr(lower(c.name), lower(?)) > 0
+                    OR instr(lower(COALESCE(c.company, customer.name, l.company)), lower(?)) > 0
+                    OR instr(lower(c.email), lower(?)) > 0)
+               AND (? = \'\' OR instr(lower(c.sector), lower(?)) > 0)
+               AND (? = \'\' OR instr(lower('.$countrySql.'), lower(?)) > 0)
+             ORDER BY c.id DESC LIMIT 26 OFFSET ' . (($page - 1) * 25)
+        );
+        $query->execute(array_merge($parameters, [$search, $search, $search, $search, $sector, $sector, $country, $country]));
+        return $query->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function importContacts(array $contacts): array
+    {
+        if (!$this->canManage()) {
+            throw new InvalidArgumentException('Não tem permissão para importar contactos.');
         }
-        if (gt_erp_user_can($this->pdo, $this->user, 'erp.view') &&
-            gt_erp_user_can($this->pdo, $this->user, 'erp.customers')) {
-            $sql .= ' UNION ALL
-                SELECT contact_name, NULL, email, phone, mobile, name, "ERP"
-                  FROM erp_customers
-                 WHERE COALESCE(NULLIF(TRIM(contact_name), ""), NULLIF(TRIM(email), ""),
-                                NULLIF(TRIM(phone), ""), NULLIF(TRIM(mobile), "")) IS NOT NULL';
+        $insert = $this->pdo->prepare(
+            'INSERT INTO crm_contacts (name, company, job_title, department, email, phone, mobile, notes, sector, country, card_address, created_by)
+             SELECT :name, :company, :job, :department, :email, :phone, :mobile, :notes, :sector, :country, :address, :user
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM crm_contacts
+                 WHERE lead_id IS NULL AND customer_id IS NULL
+                   AND (:country = \'\' OR COALESCE(trim(country), \'\') = :country COLLATE NOCASE)
+                   AND ((:email <> \'\' AND lower(trim(email)) = lower(:email))
+                    OR (:email = \'\' AND COALESCE(email, \'\') = \'\'
+                        AND name = :name COLLATE NOCASE AND COALESCE(company, \'\') = :company COLLATE NOCASE
+                        AND COALESCE(phone, \'\') = :phone AND COALESCE(mobile, \'\') = :mobile))
+             )'
+        );
+        $imported = 0;
+        $this->pdo->beginTransaction();
+        try {
+            foreach ($contacts as $contact) {
+                $insert->execute([
+                    'name' => $contact['nome'],
+                    'company' => $contact['empresa'],
+                    'job' => $contact['cargo'],
+                    'department' => $contact['departamento'],
+                    'email' => $contact['email'],
+                    'phone' => $contact['telefone'],
+                    'mobile' => $contact['telemovel'],
+                    'notes' => $contact['notas'],
+                    'sector' => $contact['setor'] ?? '',
+                    'country' => $contact['pais'] ?? '',
+                    'address' => $contact['morada'] ?? '',
+                    'user' => (int)$this->user['id'],
+                ]);
+                $imported += $insert->rowCount();
+            }
+            $this->pdo->commit();
+        } catch (Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
         }
-        $stmt = $this->pdo->prepare('SELECT * FROM ('.$sql.') ORDER BY name COLLATE NOCASE, company COLLATE NOCASE');
-        $stmt->execute($params);
-        return $stmt->fetchAll();
+        return ['imported' => $imported, 'duplicates' => count($contacts) - $imported];
     }
 
     public function opportunityReport(): array

@@ -24,7 +24,55 @@ if ($view === 'customers' || $view === 'customer' || $view === 'projects') {
 $notice = $_SESSION['crm_activity_notice'] ?? '';
 unset($_SESSION['crm_activity_notice']);
 $error = '';
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && validate_csrf_or_abort(false)) {
+if ($view === 'contacts') {
+    require_once __DIR__.'/app/Services/CrmContactImport.php';
+    $canImportContacts = $crm->canManage();
+    $downloadTemplate = $_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['download'] ?? '') === 'template';
+    $importContacts = $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'import_contacts';
+    if (($downloadTemplate || $importContacts) && !$canImportContacts) {
+        http_response_code(403);
+        exit('Não tem permissão para importar contactos.');
+    }
+    if ($downloadTemplate) {
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="modelo_contactos_crm.csv"');
+        echo "\xEF\xBB\xBF".implode(';', array_keys(CrmContactImport::TEMPLATE_COLUMNS))."\r\n";
+        exit;
+    }
+    if ($importContacts) {
+        validate_csrf_or_abort();
+        try {
+            $file = $_FILES['contacts_file'] ?? [];
+            $extension = strtolower(pathinfo($file['name'] ?? '', PATHINFO_EXTENSION));
+            if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK ||
+                $file['size'] > CrmContactImport::MAX_BYTES ||
+                !in_array($extension, ['csv', 'xlsx'], true) ||
+                !is_uploaded_file($file['tmp_name'])) {
+                throw new InvalidArgumentException('Selecione um ficheiro Excel (.xlsx) ou CSV até 1 MB.');
+            }
+            $result = $crm->importContacts(CrmContactImport::read($file['tmp_name'], $extension));
+            $_SESSION['crm_contacts_import_result'] = $result;
+            header('Location: crm.php?view=contacts', true, 303);
+            exit;
+        } catch (InvalidArgumentException $exception) {
+            $error = $exception->getMessage();
+        } catch (Throwable $exception) {
+            error_log('CRM contact import: '.$exception->getMessage());
+            $error = 'Não foi possível concluir a importação. Tente novamente.';
+        }
+    }
+    if (isset($_SESSION['crm_contacts_import_result'])) {
+        $result = $_SESSION['crm_contacts_import_result'];
+        unset($_SESSION['crm_contacts_import_result']);
+        $notice = sprintf('Contactos importados: %d. Duplicados ignorados: %d.', $result['imported'], $result['duplicates']);
+    }
+    $contactSearch = trim(is_string($_GET['q'] ?? null) ? $_GET['q'] : '');
+    $contactPage = max(1, min(1000000, (int)($_GET['page'] ?? 1)));
+    $contactSector = trim(is_string($_GET['sector'] ?? null) ? $_GET['sector'] : '');
+    $contactCountry = trim(is_string($_GET['country'] ?? null) ? $_GET['country'] : '');
+    $contacts = $crm->contacts($contactSearch, $contactPage, $contactSector, $contactCountry);
+}
+if (empty($importContacts) && $_SERVER['REQUEST_METHOD'] === 'POST' && validate_csrf_or_abort(false)) {
     try {
         $action = (string)($_POST['action'] ?? '');
         if ($action === 'save_preferences' || $action === 'save_stale_days') {
@@ -91,9 +139,6 @@ if ($view === 'pipeline') {
     $opportunities = $pdo->query('SELECT o.*,COALESCE(c.name,o.company) company_name,u.name assigned_name FROM crm_opportunities o LEFT JOIN erp_customers c ON c.id=o.customer_id LEFT JOIN users u ON u.id=o.assigned_to ORDER BY o.updated_at DESC')->fetchAll();
 }
 $stages = ['NEW'=>'Novo','CONTACTED'=>'Contactado','QUALIFIED'=>'Qualificado','PROPOSAL'=>'Proposta','NEGOTIATION'=>'Negociação','WON'=>'Ganho','LOST'=>'Perdido'];
-if ($view === 'contacts') {
-    $contacts = $crm->contacts();
-}
 if ($view === 'reports') {
     $report = $crm->opportunityReport();
 }
@@ -215,33 +260,7 @@ foreach ($activities as $activity) {
 <section class="crm-panel"><header><div><small>PROSPEÇÃO</small><h3><?=count($leads)?> leads acessíveis</h3></div><button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#leadModal">Novo lead</button></header><div class="table-responsive"><table class="table align-middle"><thead><tr><th>Empresa / contacto</th><th>Estado</th><th>Prioridade</th><th>Potencial</th><th>Responsável</th><th>Última interação</th></tr></thead><tbody><?php foreach($leads as $l):?><tr><td><strong><?=h($l['company'])?></strong><small class="d-block text-muted"><?=h($l['contact_name'].' · '.$l['email'])?></small></td><td><span class="crm-pill"><?=h($l['status'])?></span></td><td><?=h($l['priority'])?></td><td><?=$money($l['estimated_value'])?> · <?=$l['probability']?>%</td><td><?=h($l['assigned_name'])?></td><td><?=h((string)($l['last_activity_at']?:$l['created_at']))?></td></tr><?php endforeach;?></tbody></table></div></section>
 <?php elseif($view==='pipeline'):?>
 <div class="crm-kanban" data-crm-kanban><?php foreach($stages as $stage=>$label):?><section class="crm-column" data-stage="<?=$stage?>"><header><span><?=$label?></span><b><?=count(array_filter($opportunities,function($o)use($stage){return $o['stage']===$stage;}))?></b></header><div class="crm-dropzone"><?php foreach($opportunities as $o):if($o['stage']!==$stage)continue;?><article class="crm-deal" draggable="true" data-id="<?=$o['id']?>"><small><?=h($o['company_name'])?></small><h4><?=h($o['title'])?></h4><strong><?=$money($o['estimated_value'])?></strong><div class="progress"><span style="width:<?=$o['probability']?>%"></span></div><footer><span><?=$o['probability']?>%</span><span><i class="bi bi-person"></i> <?=h($o['assigned_name'])?></span></footer></article><?php endforeach;?></div></section><?php endforeach;?></div>
-<?php elseif ($view === 'contacts'): ?>
-    <section class="crm-panel">
-        <header><h3>Contactos comerciais</h3></header>
-        <?php if (!$contacts): ?>
-            <p class="crm-empty">Ainda não existem contactos acessíveis.</p>
-        <?php else: ?>
-            <div class="table-responsive">
-                <table class="table align-middle">
-                    <thead><tr><th>Contacto</th><th>Empresa</th><th>Email</th><th>Telefone</th><th>Telemóvel</th><th>Origem</th></tr></thead>
-                    <tbody>
-                    <?php foreach ($contacts as $contact): ?>
-                        <tr>
-                            <td><strong><?=h($contact['name'] ?: '—')?></strong>
-                                <?php if ($contact['job_title']): ?><div class="text-muted"><?=h($contact['job_title'])?></div><?php endif; ?>
-                            </td>
-                            <td><?=h($contact['company'] ?: '—')?></td>
-                            <td><?=h($contact['email'] ?: '—')?></td>
-                            <td><?=h($contact['phone'] ?: '—')?></td>
-                            <td><?=h($contact['mobile'] ?: '—')?></td>
-                            <td><?=h($contact['source'])?></td>
-                        </tr>
-                    <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-        <?php endif; ?>
-    </section>
+<?php elseif ($view === 'contacts'): require __DIR__.'/partials/crm_contacts.php'; ?>
 <?php elseif ($view === 'settings'): ?>
     <section class="crm-panel">
         <header><h3>Preferências de prospeção</h3></header>

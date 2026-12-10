@@ -34,6 +34,14 @@ function crm_run_migrations(PDO $pdo)
             $stmt=$pdo->prepare('INSERT OR IGNORE INTO erp_permissions(code,label,description) VALUES (?,?,?)'); $stmt->execute([$code,$label,'Módulo comercial CRM']);
         }
         foreach (['crm.view','crm.manage','crm.admin'] as $code) $pdo->exec("CREATE INDEX IF NOT EXISTS idx_".str_replace('.','_',$code)." ON erp_permissions(code)");
+        $contactColumns = $pdo->query('PRAGMA table_info(crm_contacts)')->fetchAll(PDO::FETCH_ASSOC);
+        $contactColumns = array_column($contactColumns, 'name');
+        foreach (['company', 'sector', 'country', 'card_address'] as $column) {
+            if (!in_array($column, $contactColumns, true)) {
+                $pdo->exec('ALTER TABLE crm_contacts ADD COLUMN '.$column.' TEXT');
+            }
+        }
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_standalone_contact_email ON crm_contacts(lower(trim(email))) WHERE lead_id IS NULL AND customer_id IS NULL');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_leads_owner ON crm_leads(assigned_to,created_by,visibility)');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_activities_day ON crm_activities(assigned_to,status,due_datetime)');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crm_opportunities_stage ON crm_opportunities(stage,assigned_to)');
