@@ -107,3 +107,97 @@ if ($card['card_address'] !== 'Rua do Cartão' || $card['job_title'] !== 'Direç
     throw new RuntimeException('Os campos do cartão devem ser preservados.');
 }
 echo "OK CRM: modelo de prospeção e morada do cartão\n";
+
+$columns = CrmContactImport::template('contacts');
+$csvRow = function (array $columns, array $values): string {
+    return implode(';', array_keys($columns))."\n".
+        implode(';', array_map(function ($key) use ($values) { return $values[$key] ?? ''; }, $columns))."\n";
+};
+$profile = [
+    'empresa'=>'Indústria Têxtil', 'pais'=>'Portugal', 'sector'=>'Têxtil', 'locality'=>'Braga', 'website'=>'Sem website indicado',
+    'turnover_meur'=>'2,75', 'commercial_owner'=>'Equipa Norte', 'interest_sr'=>'Sim', 'interest_bb'=>'NAO',
+    'interest_bopp'=>'Desconhecido', 'commercial_zone'=>'Norte', 'commercial_zone_description'=>'Minho', 'last_visit_date'=>'15/11/2026',
+];
+$first = crm_test_contacts_csv($csvRow($columns, $profile + ['nome'=>'Primeiro', 'email'=>'primeiro@example.invalid']));
+$second = crm_test_contacts_csv($csvRow($columns, ['empresa'=>' indústria  têxtil ', 'nome'=>'Segundo', 'email'=>'segundo@example.invalid']));
+$service->importContacts(array_merge($first, $second));
+$companies = $service->companies(['q'=>'Têxtil', 'interest_bb'=>'Não', 'last_visit_date'=>'2026-11-01', 'turnover_meur'=>'2,7']);
+if (count($companies) !== 1 || count($service->contacts('', 0, '', '', [], 0, (int)$companies[0]['id'])) !== 2
+    || $companies[0]['website'] !== 'Sem website indicado' || $companies[0]['last_visit_date'] !== '2026-11-15' || $companies[0]['commercial_zone_description'] !== 'Minho') {
+    throw new RuntimeException('O perfil comercial e a associação de vários contactos à mesma empresa devem ser preservados.');
+}
+$exported = $service->commercialExport('contacts', ['interest_sr'=>'Sim', 'q'=>'segundo']);
+if (count($exported) !== 1 || $exported[0]['commercial_owner'] !== 'Equipa Norte' || (float)$exported[0]['turnover_meur'] !== 2.75) {
+    throw new RuntimeException('A exportação de contactos deve incluir o perfil comercial da empresa e os filtros.');
+}
+foreach ([['interest_sr'=>'Talvez'], ['last_visit_date'=>'31/02/2026'], ['turnover_meur'=>'-10']] as $invalid) {
+    try {
+        crm_test_contacts_csv($csvRow($columns, $invalid + $profile));
+        throw new RuntimeException('O importador aceitou um valor comercial inválido.');
+    } catch (InvalidArgumentException $expected) {
+        if (strpos($expected->getMessage(), 'Registo 2') === false) throw $expected;
+    }
+}
+$lead = $service->saveLead(['company'=>'Lead CRM', 'company_id'=>(int)$companies[0]['id'], 'locality'=>'Braga', 'interest_sr'=>'Sim']);
+$service->saveLead(['interest_sr'=>'Não', 'last_visit_date'=>'01/12/2026'], $lead);
+if (count($service->leads(['interest_sr'=>'Não'], $lead)) !== 1 || $bruno->leads([], $lead)
+    || $service->leads([], $lead)[0]['locality'] !== 'Braga') {
+    throw new RuntimeException('A edição e os filtros devem preservar dados e a privacidade do lead.');
+}
+crm_run_migrations($pdo);
+if (count($service->contacts('', 0, '', '', [], 0, (int)$companies[0]['id'])) !== 2) {
+    throw new RuntimeException('A migração não é repetível.');
+}
+echo "OK CRM: perfil comercial, filtros, associação, validação CSV e edição de leads\n";
+
+$activityId = $service->saveActivity(['type'=>'CALL', 'title'=>'Telefonar', 'lead_id'=>(string)$lead]);
+$unlinkedActivityId = $service->saveActivity(['type'=>'TASK', 'title'=>'Tarefa interna', 'lead_id'=>'']);
+$activitiesById = array_column($service->activities(), null, 'id');
+if ($activitiesById[$activityId]['lead_company'] !== 'Lead CRM' || (int)$activitiesById[$activityId]['related_id'] !== $lead
+    || $activitiesById[$unlinkedActivityId]['related_id'] !== null) {
+    throw new RuntimeException('O lead da atividade deve ser opcional e aparecer quando associado.');
+}
+foreach ([(string)$lead, '999999', 'texto'] as $unavailableLead) {
+    try {
+        $bruno->saveActivity(['type'=>'CALL', 'title'=>'Sem acesso ao lead', 'lead_id'=>$unavailableLead]);
+        throw new RuntimeException('A atividade aceitou um lead inválido ou inacessível.');
+    } catch (InvalidArgumentException $expected) {
+        // A validação deve acontecer antes de gravar.
+    }
+}
+if ($bruno->activities()) throw new RuntimeException('Uma atividade inválida foi gravada.');
+echo "OK CRM: atividades com e sem lead e validação de acesso\n";
+
+$contactTarget = $service->saveContact(['name'=>'Empresa ZOO']);
+$linkedContactActivity = $service->saveActivity(['type'=>'CALL', 'title'=>'Telefonar à empresa', 'activity_target'=>'contact:'.$contactTarget]);
+$byId = array_column($service->activities(), null, 'id');
+if ($byId[$linkedContactActivity]['contact_name'] !== 'Empresa ZOO' || $byId[$linkedContactActivity]['related_type'] !== 'contact') {
+    throw new RuntimeException('A atividade deve identificar o contacto selecionado.');
+}
+$pdo->exec("INSERT INTO crm_contacts(name, lead_id) VALUES('Contacto de lead privado', ".(int)$lead.")");
+try {
+    $bruno->saveActivity(['type'=>'CALL', 'title'=>'Sem acesso ao contacto', 'activity_target'=>'contact:'.$pdo->lastInsertId()]);
+    throw new RuntimeException('A atividade aceitou um contacto privado.');
+} catch (InvalidArgumentException $expected) {
+    // O contacto respeita a visibilidade do lead associado.
+}
+
+for ($i = 1; $i <= 50; $i++) {
+    $service->saveContact(['name'=>'Paginação teste '.$i, 'country'=>'Portugal']);
+}
+$paginationFilters = ['q'=>'Paginação teste', 'country'=>'Portugal'];
+$firstPage = $service->contactPage($paginationFilters, 1);
+$secondPage = $service->contactPage($paginationFilters, 2);
+$lastPage = $service->contactPage($paginationFilters, 9999);
+$emptyPage = $service->contactPage(['q'=>'Sem resultados de paginação'], 2);
+if ($firstPage['total'] !== 50 || $firstPage['pages'] !== 3 || $firstPage['first'] !== 1 || $firstPage['last'] !== 24
+    || $secondPage['first'] !== 25 || $secondPage['last'] !== 48
+    || $lastPage['page'] !== 3 || $lastPage['first'] !== 49 || $lastPage['last'] !== 50
+    || array_intersect(array_column($firstPage['contacts'], 'id'), array_column($secondPage['contacts'], 'id'))
+    || $emptyPage['total'] !== 0 || $emptyPage['page'] !== 1 || $emptyPage['contacts']) {
+    throw new RuntimeException('A paginação deve manter filtros, intervalos e limites coerentes.');
+}
+if ($bruno->contactPage(['q'=>'Contacto de lead privado'], 1)['total'] !== 0) {
+    throw new RuntimeException('A contagem não pode incluir contactos privados.');
+}
+echo "OK CRM: contagem, páginas de contactos, limites e privacidade\n";
