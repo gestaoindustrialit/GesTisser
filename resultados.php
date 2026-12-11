@@ -342,6 +342,55 @@ function clear_bh_override(PDO $pdo, int $targetUserId, string $workDate, int $a
     $logOverrideStmt->execute([$targetUserId, $workDate, (int) $existing['bh_minutes'], 0, 'Override removido (valor automático)', $actorUserId]);
 }
 
+// Recover the two confirmed misclassified clock-outs by matching both punches in each shift.
+// An exit after midnight closes the immediately preceding entry on the previous day.
+$pdo->exec(<<<'SQL'
+CREATE TEMP VIEW results_time_entries AS
+WITH corrected_entries AS (
+    SELECT te.id, te.user_id, te.occurred_at, te.validated_at,
+        CASE WHEN te.entry_type = 'entrada'
+            AND te.occurred_at >= '2026-12-10 00:00:00'
+            AND te.occurred_at < '2026-12-10 00:02:00'
+            AND EXISTS (
+                SELECT 1 FROM users u
+                WHERE u.id = te.user_id
+                    AND (
+                        (u.user_number = '028' AND substr(te.occurred_at, 12, 5) = '00:00')
+                        OR (u.user_number = '010' AND substr(te.occurred_at, 12, 5) = '00:01')
+                    )
+            )
+            AND (
+                SELECT CASE WHEN previous.entry_type = 'entrada' THEN substr(previous.occurred_at, 1, 16) END
+                FROM shopfloor_time_entries previous
+                WHERE previous.user_id = te.user_id
+                    AND previous.occurred_at >= '2026-12-09 00:00:00'
+                    AND (previous.occurred_at < te.occurred_at
+                        OR (previous.occurred_at = te.occurred_at AND previous.id < te.id))
+                ORDER BY previous.occurred_at DESC, previous.id DESC
+                LIMIT 1
+            ) = CASE substr(te.occurred_at, 12, 5)
+                WHEN '00:00' THEN '2026-12-09 13:49'
+                WHEN '00:01' THEN '2026-12-09 14:00'
+            END
+            THEN 'saida' ELSE te.entry_type
+        END AS entry_type
+    FROM shopfloor_time_entries te
+)
+SELECT te.*,
+    CASE WHEN te.entry_type = 'saida' THEN COALESCE((
+        SELECT CASE WHEN previous.entry_type = 'entrada' THEN date(previous.occurred_at) END
+        FROM shopfloor_time_entries previous
+        WHERE previous.user_id = te.user_id
+            AND previous.occurred_at >= date(te.occurred_at, '-1 day')
+            AND (previous.occurred_at < te.occurred_at
+                OR (previous.occurred_at = te.occurred_at AND previous.id < te.id))
+        ORDER BY previous.occurred_at DESC, previous.id DESC
+        LIMIT 1
+    ), date(te.occurred_at)) ELSE date(te.occurred_at) END AS work_date
+FROM corrected_entries te
+SQL
+);
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
     $action = trim((string) ($_POST['action'] ?? ''));
     $validateDate = trim((string) ($_POST['validate_date'] ?? ''));
@@ -353,11 +402,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
         $entryDate = trim((string) ($_POST['entry_date'] ?? ''));
         $targetUserId = (int) ($_POST['target_user_id'] ?? 0);
         $newTime = trim((string) ($_POST['entry_time'] ?? ''));
+        $requestedType = trim((string) ($_POST['entry_type'] ?? ''));
 
         header('Content-Type: application/json; charset=UTF-8');
 
+        if ($requestedType !== '' && !in_array($requestedType, ['entrada', 'saida'], true)) {
+            echo json_encode(['ok' => false, 'message' => 'Tipo de picagem inválido.']);
+            exit;
+        }
+
         if ($entryId > 0) {
-            $entryStmt = $pdo->prepare('SELECT id, occurred_at FROM shopfloor_time_entries WHERE id = ? LIMIT 1');
+            $entryStmt = $pdo->prepare('SELECT effective.id, effective.occurred_at, effective.entry_type, raw.entry_type AS recorded_type
+                FROM results_time_entries effective
+                JOIN shopfloor_time_entries raw ON raw.id = effective.id
+                WHERE effective.id = ? LIMIT 1');
             $entryStmt->execute([$entryId]);
             $entryRow = $entryStmt->fetch(PDO::FETCH_ASSOC);
             if (!$entryRow) {
@@ -383,13 +441,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
                 exit;
             }
 
-            $newOccurredAt = $resolvedDate . ' ' . $newTime . ':00';
-            $pdo->prepare('UPDATE shopfloor_time_entries SET occurred_at = ? WHERE id = ?')->execute([$newOccurredAt, $entryId]);
+            $entryType = $requestedType !== '' ? $requestedType : (string) $entryRow['entry_type'];
+            $typeChanged = $entryType !== $entryRow['recorded_type'];
+            $newOccurredAt = $newTime === substr((string) $entryRow['occurred_at'], 11, 5)
+                ? (string) $entryRow['occurred_at']
+                : $resolvedDate . ' ' . $newTime . ':00';
+            if ($typeChanged) {
+                $updateStmt = $pdo->prepare('UPDATE shopfloor_time_entries SET occurred_at = ?, entry_type = ? WHERE id = ? AND validated_at IS NULL');
+                $updateStmt->execute([$newOccurredAt, $entryType, $entryId]);
+                if ($updateStmt->rowCount() !== 1) {
+                    echo json_encode(['ok' => false, 'message' => 'Reabra a picagem antes de alterar o tipo.']);
+                    exit;
+                }
+            } elseif ($newOccurredAt !== $entryRow['occurred_at']) {
+                $pdo->prepare('UPDATE shopfloor_time_entries SET occurred_at = ? WHERE id = ?')->execute([$newOccurredAt, $entryId]);
+            }
 
             log_app_event($pdo, $userId, 'shopfloor.time_entry.edit', 'Hora de picagem editada nos resultados.', [
                 'entry_id' => $entryId,
                 'new_time' => $newTime,
                 'entry_date' => $resolvedDate,
+                'previous_entry_type' => $entryRow['recorded_type'],
+                'entry_type' => $entryType,
             ]);
 
             echo json_encode(['ok' => true, 'entry_id' => $entryId, 'entry_time' => $newTime]);
@@ -530,7 +603,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
     }
 
     if ($action === 'reopen_row' && $validateUserId > 0 && DateTimeImmutable::createFromFormat('Y-m-d', $validateDate)) {
-        $entriesStmt = $pdo->prepare('SELECT id, entry_type, occurred_at FROM shopfloor_time_entries WHERE user_id = ? AND date(occurred_at) = ? ORDER BY occurred_at ASC');
+        $entriesStmt = $pdo->prepare('SELECT id, entry_type, occurred_at FROM results_time_entries WHERE user_id = ? AND work_date = ? ORDER BY occurred_at ASC, id ASC');
         $entriesStmt->execute([$validateUserId, $validateDate]);
         $entriesToReopen = $entriesStmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -545,7 +618,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
                 $bhSeconds = get_override_bh_seconds($pdo, $validateUserId, $validateDate) ?? $computedBhSeconds;
 
                 apply_hour_bank_delta($pdo, $validateUserId, -$bhSeconds, $userId, $validateDate);
-                $reopenStmt = $pdo->prepare('UPDATE shopfloor_time_entries SET validated_at = NULL, validated_by = NULL WHERE user_id = ? AND date(occurred_at) = ?');
+                $reopenStmt = $pdo->prepare('UPDATE shopfloor_time_entries SET validated_at = NULL, validated_by = NULL WHERE id IN (SELECT id FROM results_time_entries WHERE user_id = ? AND work_date = ?)');
                 $reopenStmt->execute([$validateUserId, $validateDate]);
 
                 $pdo->commit();
@@ -560,7 +633,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
     } elseif (!DateTimeImmutable::createFromFormat('Y-m-d', $validateDate)) {
         $flashError = 'Data inválida para validação.';
     } elseif ($action === 'validate_row' && $validateUserId > 0) {
-        $pendingEntriesStmt = $pdo->prepare('SELECT id FROM shopfloor_time_entries WHERE user_id = ? AND date(occurred_at) = ? AND validated_at IS NULL ORDER BY occurred_at ASC');
+        $pendingEntriesStmt = $pdo->prepare('SELECT id FROM results_time_entries WHERE user_id = ? AND work_date = ? AND validated_at IS NULL ORDER BY occurred_at ASC, id ASC');
         $pendingEntriesStmt->execute([$validateUserId, $validateDate]);
         $pendingEntries = $pendingEntriesStmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -572,7 +645,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
 
             $pdo->beginTransaction();
             try {
-                $allEntriesStmt = $pdo->prepare('SELECT id, entry_type, occurred_at FROM shopfloor_time_entries WHERE user_id = ? AND date(occurred_at) = ? ORDER BY occurred_at ASC');
+                $allEntriesStmt = $pdo->prepare('SELECT id, entry_type, occurred_at FROM results_time_entries WHERE user_id = ? AND work_date = ? ORDER BY occurred_at ASC, id ASC');
                 $allEntriesStmt->execute([$validateUserId, $validateDate]);
                 $allEntries = $allEntriesStmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -594,7 +667,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
                     }
                 }
 
-                $stmt = $pdo->prepare('UPDATE shopfloor_time_entries SET validated_by = ?, validated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND date(occurred_at) = ? AND validated_at IS NULL');
+                $stmt = $pdo->prepare('UPDATE shopfloor_time_entries SET validated_by = ?, validated_at = CURRENT_TIMESTAMP WHERE id IN (SELECT id FROM results_time_entries WHERE user_id = ? AND work_date = ?) AND validated_at IS NULL');
                 $stmt->execute([$userId, $validateUserId, $validateDate]);
 
                 $bhSeconds = get_override_bh_seconds($pdo, $validateUserId, $validateDate) ?? $computedBhSeconds;
@@ -609,11 +682,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
             }
         }
     } elseif ($action === 'validate_day') {
-        $whereParts = ['date(occurred_at) = ?'];
+        $whereParts = ['work_date = ?'];
         $params = [$validateDate];
 
         if ($teamId > 0) {
-            $whereParts[] = 'EXISTS (SELECT 1 FROM team_members tm WHERE tm.team_id = ? AND tm.user_id = user_id)';
+            $whereParts[] = 'EXISTS (SELECT 1 FROM team_members tm WHERE tm.team_id = ? AND tm.user_id = results_time_entries.user_id)';
             $params[] = $teamId;
         }
         if ($selectedUsers) {
@@ -625,7 +698,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
         }
 
         $fetchSql = 'SELECT user_id, entry_type, occurred_at
-            FROM shopfloor_time_entries
+            FROM results_time_entries
             WHERE validated_at IS NULL AND ' . implode(' AND ', $whereParts) . '
             ORDER BY user_id ASC, occurred_at ASC';
         $fetchStmt = $pdo->prepare($fetchSql);
@@ -648,14 +721,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
             try {
                 $sqlValidate = 'UPDATE shopfloor_time_entries
                     SET validated_by = ?, validated_at = CURRENT_TIMESTAMP
-                    WHERE validated_at IS NULL AND ' . implode(' AND ', $whereParts);
+                    WHERE id IN (SELECT id FROM results_time_entries
+                        WHERE validated_at IS NULL AND ' . implode(' AND ', $whereParts) . ')';
                 $validateParams = $params;
                 array_unshift($validateParams, $userId);
                 $pdo->prepare($sqlValidate)->execute($validateParams);
 
                 $targetSeconds = $dailyObjectiveSeconds;
                 foreach (array_keys($usersWithPendingEntries) as $entryUserId) {
-                    $allEntriesStmt = $pdo->prepare('SELECT entry_type, occurred_at FROM shopfloor_time_entries WHERE user_id = ? AND date(occurred_at) = ? ORDER BY occurred_at ASC');
+                    $allEntriesStmt = $pdo->prepare('SELECT entry_type, occurred_at FROM results_time_entries WHERE user_id = ? AND work_date = ? ORDER BY occurred_at ASC, id ASC');
                     $allEntriesStmt->execute([(int) $entryUserId, $validateDate]);
                     $allEntries = $allEntriesStmt->fetchAll(PDO::FETCH_ASSOC);
                     $effectiveSeconds = calculate_effective_seconds($allEntries);
@@ -707,14 +781,15 @@ foreach ($users as &$listedUser) {
 }
 unset($listedUser);
 
-$params = [$startDate . ' 00:00:00', $endDate . ' 23:59:59'];
-$where = ['te.occurred_at BETWEEN ? AND ?'];
+$nextDay = (new DateTimeImmutable($endDate))->modify('+1 day')->format('Y-m-d');
+$params = [$startDate . ' 00:00:00', $nextDay . ' 23:59:59', $startDate, $endDate];
+$where = ['te.occurred_at BETWEEN ? AND ?', 'te.work_date BETWEEN ? AND ?'];
 if (!$canViewAllResults) {
     $where[] = 'te.user_id = ?';
     $params[] = $userId;
 }
 if ($teamId > 0) {
-    $where[] = 'EXISTS (SELECT 1 FROM team_members tm WHERE tm.team_id = ? AND tm.user_id = user_id)';
+    $where[] = 'EXISTS (SELECT 1 FROM team_members tm WHERE tm.team_id = ? AND tm.user_id = te.user_id)';
     $params[] = $teamId;
 }
 if ($selectedUsers) {
@@ -725,11 +800,11 @@ if ($selectedUsers) {
     }
 }
 
-$sql = 'SELECT te.id, te.user_id, te.entry_type, te.occurred_at, te.validated_at, u.name AS user_name, u.user_number
-        FROM shopfloor_time_entries te
+$sql = 'SELECT te.id, te.user_id, te.entry_type, te.occurred_at, te.work_date, te.validated_at, u.name AS user_name, u.user_number
+        FROM results_time_entries te
         INNER JOIN users u ON u.id = te.user_id
         WHERE ' . implode(' AND ', $where) . '
-        ORDER BY te.user_id ASC, te.occurred_at ASC';
+        ORDER BY te.user_id ASC, te.occurred_at ASC, te.id ASC';
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $entries = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -797,7 +872,7 @@ $getScheduleTargetSeconds = static function (int $targetUserId, string $workDate
 $daily = [];
 foreach ($entries as $entry) {
     $uid = (int) $entry['user_id'];
-    $date = date('Y-m-d', strtotime((string) $entry['occurred_at']));
+    $date = (string) $entry['work_date'];
     $key = $uid . '|' . $date;
 
     if (!isset($daily[$key])) {
@@ -820,6 +895,7 @@ foreach ($entries as $entry) {
         'type' => (string) $entry['entry_type'],
         'time' => date('H:i', strtotime((string) $entry['occurred_at'])),
         'timestamp' => strtotime((string) $entry['occurred_at']),
+        'next_day' => substr((string) $entry['occurred_at'], 0, 10) !== $date,
     ];
 
     if (!empty($entry['validated_at'])) {
@@ -834,8 +910,8 @@ foreach ($entries as $entry) {
 
 
 
-$breakParams = [$startDate . ' 00:00:00', $endDate . ' 23:59:59', $startDate . ' 00:00:00', $endDate . ' 23:59:59'];
-$breakWhere = ['((be.started_at BETWEEN ? AND ?) OR (COALESCE(be.ended_at, CURRENT_TIMESTAMP) BETWEEN ? AND ?))'];
+$breakParams = [$nextDay . ' 23:59:59', $startDate . ' 00:00:00'];
+$breakWhere = ['be.started_at <= ? AND COALESCE(be.ended_at, CURRENT_TIMESTAMP) >= ?'];
 if (!$canViewAllResults) {
     $breakWhere[] = 'be.user_id = ?';
     $breakParams[] = $userId;
@@ -850,14 +926,9 @@ if ($selectedUsers) {
 $breakSql = 'SELECT be.user_id, be.started_at, COALESCE(be.ended_at, CURRENT_TIMESTAMP) AS ended_at FROM shopfloor_break_entries be WHERE ' . implode(' AND ', $breakWhere);
 $breakStmt = $pdo->prepare($breakSql);
 $breakStmt->execute($breakParams);
-$breaksByDay = [];
+$breaksByUser = [];
 foreach ($breakStmt->fetchAll(PDO::FETCH_ASSOC) as $breakRow) {
-    $breakDate = date('Y-m-d', strtotime((string) $breakRow['started_at']));
-    $breakKey = ((int) $breakRow['user_id']) . '|' . $breakDate;
-    if (!isset($breaksByDay[$breakKey])) {
-        $breaksByDay[$breakKey] = [];
-    }
-    $breaksByDay[$breakKey][] = [
+    $breaksByUser[(int) $breakRow['user_id']][] = [
         'start' => strtotime((string) $breakRow['started_at']),
         'end' => strtotime((string) $breakRow['ended_at']),
     ];
@@ -902,9 +973,8 @@ foreach ($daily as &$row) {
             $openIn = null;
         }
     }
-    $rowKeyForBreaks = $row['user_id'] . '|' . $row['date'];
     $breakSeconds = 0;
-    foreach (($breaksByDay[$rowKeyForBreaks] ?? []) as $breakInterval) {
+    foreach (($breaksByUser[$row['user_id']] ?? []) as $breakInterval) {
         foreach ($workedIntervals as $workedInterval) {
             $overlapStart = max((int) $breakInterval['start'], (int) $workedInterval[0]);
             $overlapEnd = min((int) $breakInterval['end'], (int) $workedInterval[1]);
@@ -1186,9 +1256,21 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_sage_payroll' && $canV
 }
 
 $maxEntryCount = 6;
-foreach ($daily as $dailyRow) {
-    $maxEntryCount = max($maxEntryCount, count($dailyRow['entries']));
+foreach ($daily as &$dailyRow) {
+    $entrySlots = [];
+    $slot = 0;
+    foreach ($dailyRow['entries'] as $point) {
+        $isExit = $point['type'] === 'saida';
+        if (($slot % 2 === 1) !== $isExit) {
+            $slot++;
+        }
+        $entrySlots[$slot] = $point;
+        $slot++;
+    }
+    $dailyRow['entry_slots'] = $entrySlots;
+    $maxEntryCount = max($maxEntryCount, $slot + $slot % 2);
 }
+unset($dailyRow);
 
 $pageTitle = 'Resultados';
 require __DIR__ . '/partials/header.php';
@@ -1263,7 +1345,7 @@ require __DIR__ . '/partials/header.php';
 
     .results-validation-modal-entry-grid {
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 0.55rem;
     }
 
@@ -1445,7 +1527,7 @@ require __DIR__ . '/partials/header.php';
                         <td><?= h($row['user_number'] !== '' ? $row['user_number'] : (string) $row['user_id']) ?></td>
                         <td><?= h($row['user_name']) ?></td>
                         <?php for ($entryIdx = 0; $entryIdx < $maxEntryCount; $entryIdx++): ?>
-                            <?php $entryPoint = $row['entries'][$entryIdx] ?? null; ?>
+                            <?php $entryPoint = $row['entry_slots'][$entryIdx] ?? null; ?>
                             <td class="results-entry-col">
                                 <span class="results-entry-display js-results-entry-display"><?= h((string) ($entryPoint['time'] ?? '--:--')) ?></span>
                                 <?php if ($canValidateResults): ?>
@@ -1455,7 +1537,10 @@ require __DIR__ . '/partials/header.php';
                                         pattern="^([01]\d|2[0-3]):([0-5]\d)$"
                                         class="results-entry-input<?= $isPendingRow ? ' js-entry-time' : '' ?>"
                                         value="<?= h((string) ($entryPoint['time'] ?? '')) ?>"
+                                        data-day-offset="<?= !empty($entryPoint['next_day']) ? 1 : 0 ?>"
+                                        data-original-time="<?= h((string) ($entryPoint['time'] ?? '')) ?>"
                                         data-entry-id="<?= (int) ($entryPoint['id'] ?? 0) ?>"
+                                        data-entry-type="<?= h((string) ($entryPoint['type'] ?? '')) ?>"
                                         data-slot-index="<?= (int) ($entryIdx + 1) ?>"
                                         data-entry-date="<?= h($row['date']) ?>"
                                         data-target-user-id="<?= (int) $row['user_id'] ?>"
@@ -1554,7 +1639,8 @@ require __DIR__ . '/partials/header.php';
             </div>
             <div class="modal-body">
                 <div class="alert alert-info py-2 px-3 small d-none js-row-validation-absence-info"></div>
-                <div class="results-validation-modal-entry-grid mb-3 js-row-validation-entries"></div>
+                <div class="results-validation-modal-entry-grid mb-2 js-row-validation-entries"></div>
+                <button type="button" class="btn btn-sm btn-outline-secondary mb-3 js-row-validation-more-entries">Mais picagens</button>
                 <div class="row g-2">
                     <div class="col-md-4">
                         <label class="form-label">Tempo BH (±HH:MM)</label>
@@ -1590,6 +1676,7 @@ require __DIR__ . '/partials/header.php';
         const validationModal = new bootstrap.Modal(validationModalElement);
         const contextEl = validationModalElement.querySelector('.js-row-validation-context');
         const entriesRoot = validationModalElement.querySelector('.js-row-validation-entries');
+        const moreEntriesButton = validationModalElement.querySelector('.js-row-validation-more-entries');
         const bhInput = validationModalElement.querySelector('.js-row-validation-bh');
         const absenceInfo = validationModalElement.querySelector('.js-row-validation-absence-info');
         const saveButton = validationModalElement.querySelector('.js-row-validation-save');
@@ -1626,14 +1713,30 @@ require __DIR__ . '/partials/header.php';
 
         const renderEntries = (row) => {
             entriesRoot.innerHTML = '';
-            row.querySelectorAll('.js-entry-time').forEach((input) => {
+            const inputs = Array.from(row.querySelectorAll('.js-entry-time'));
+            const lastUsedSlot = inputs.reduce((last, input) => input.value ? Number(input.dataset.slotIndex) : last, 0);
+            let visibleSlots = Math.max(2, Math.ceil(lastUsedSlot / 2) * 2);
+            moreEntriesButton.hidden = inputs.length <= visibleSlots;
+            moreEntriesButton.onclick = () => {
+                visibleSlots += 2;
+                Array.from(entriesRoot.children).forEach((field, index) => {
+                    field.hidden = index >= visibleSlots;
+                });
+                moreEntriesButton.hidden = inputs.length <= visibleSlots;
+            };
+            inputs.forEach((input) => {
                 const slot = Number(input.dataset.slotIndex || '0');
                 const prefix = slot % 2 === 1 ? 'Entrada' : 'Saída';
                 const order = Math.ceil(slot / 2);
                 const fieldWrap = document.createElement('div');
-                fieldWrap.innerHTML = `<label class="form-label">${prefix} ${order}</label>`;
+                fieldWrap.hidden = slot > visibleSlots;
+                const dayLabel = input.dataset.dayOffset === '1' ? ' · dia seguinte' : '';
+                const fieldId = `row-validation-entry-${slot}`;
+                fieldWrap.innerHTML = `<label class="form-label" for="${fieldId}">${prefix} ${order}${dayLabel}</label>`;
                 const field = document.createElement('input');
                 field.type = 'text';
+                field.id = fieldId;
+                field.inputMode = 'numeric';
                 field.className = 'form-control';
                 field.placeholder = '--:--';
                 field.value = (input.value || '').trim();
@@ -1655,6 +1758,28 @@ require __DIR__ . '/partials/header.php';
                     }
                 });
                 fieldWrap.appendChild(field);
+                if (Number(input.dataset.entryId || '0') > 0) {
+                    const options = document.createElement('details');
+                    options.className = 'mt-1 small';
+                    const summary = document.createElement('summary');
+                    summary.textContent = 'Alterar tipo';
+                    options.appendChild(summary);
+                    const type = document.createElement('select');
+                    type.className = 'form-select form-select-sm mt-1';
+                    type.setAttribute('aria-label', `Tipo de picagem · ${prefix} ${order}`);
+                    type.add(new Option('Entrada', 'entrada'));
+                    type.add(new Option('Saída', 'saida'));
+                    type.value = input.dataset.entryType;
+                    type.addEventListener('change', () => {
+                        input.dataset.entryType = type.value;
+                        window.resultsRecalculateRow?.(row);
+                        if (bhInput && bhInput.dataset.touched !== '1') {
+                            bhInput.value = row.querySelector('.js-results-bh-input')?.dataset.autoBh || '';
+                        }
+                    });
+                    options.appendChild(type);
+                    fieldWrap.appendChild(options);
+                }
                 entriesRoot.appendChild(fieldWrap);
             });
         };
@@ -1680,7 +1805,9 @@ require __DIR__ . '/partials/header.php';
             const currentCode = (row.dataset.currentCode || defaultDayOption?.absence_code || (absenceReasonCatalog[0]?.absence_code || '')).trim();
             const currentMinutes = parseInt(row.dataset.currentMinutes || defaultDayOption?.default_minutes || '0', 10);
             const defaultDuration = `${String(Math.floor(currentMinutes / 60)).padStart(2, '0')}:${String(currentMinutes % 60).padStart(2, '0')}`;
-            createAbsenceLine(currentCode, defaultDuration);
+            if (currentMinutes > 0 || defaultDayOption) {
+                createAbsenceLine(currentCode, defaultDuration);
+            }
 
             absenceFieldsRow?.classList.remove('d-none');
             absenceHelp?.classList.remove('d-none');
@@ -1798,11 +1925,14 @@ require __DIR__ . '/partials/header.php';
                 if (!state.row) return;
                 const row = state.row;
                 const entryInputs = Array.from(row.querySelectorAll('.js-entry-time'));
+                let entriesChanged = false;
                 for (const input of entryInputs) {
                     const value = (input.value || '').trim();
                     const normalizedValue = value === '--:--' ? '' : value;
                     const entryId = Number(input.dataset.entryId || '0');
-                    if (normalizedValue === '' && entryId <= 0) {
+                    const originalType = Number(input.dataset.slotIndex) % 2 === 1 ? 'entrada' : 'saida';
+                    const typeChanged = entryId > 0 && input.dataset.entryType !== originalType;
+                    if (normalizedValue === input.dataset.originalTime && !typeChanged) {
                         continue;
                     }
                     const body = new URLSearchParams();
@@ -1812,6 +1942,9 @@ require __DIR__ . '/partials/header.php';
                     body.set('entry_date', input.dataset.entryDate || '');
                     body.set('target_user_id', input.dataset.targetUserId || '0');
                     body.set('entry_time', normalizedValue);
+                    if (typeChanged) {
+                        body.set('entry_type', input.dataset.entryType);
+                    }
                     body.set('validate_date', input.dataset.entryDate || '');
                     const response = await fetch('resultados.php', {
                         method: 'POST',
@@ -1823,6 +1956,7 @@ require __DIR__ . '/partials/header.php';
                         alert(result.message || 'Não foi possível guardar uma das picagens.');
                         return;
                     }
+                    entriesChanged = true;
                     if (result.deleted) {
                         delete input.dataset.entryId;
                     } else if (result.entry_id) {
@@ -1859,6 +1993,9 @@ require __DIR__ . '/partials/header.php';
                         form.submit();
                     }
                 }
+                if (entriesChanged && !shouldValidateAfterSave) {
+                    window.location.reload();
+                }
             } catch (error) {
                 console.error(error);
                 alert('Ocorreu um erro inesperado ao guardar. Tente novamente.');
@@ -1894,6 +2031,19 @@ require __DIR__ . '/partials/header.php';
                 renderAbsenceFields(row);
                 validationModal.show();
             });
+        });
+
+        validationModalElement.addEventListener('hidden.bs.modal', () => {
+            if (!state.row) return;
+            state.row.querySelectorAll('.js-entry-time').forEach((input) => {
+                input.value = input.dataset.originalTime || '';
+                input.dataset.entryType = Number(input.dataset.entryId || '0') > 0
+                    ? (Number(input.dataset.slotIndex) % 2 === 1 ? 'entrada' : 'saida')
+                    : '';
+                const display = input.closest('td')?.querySelector('.js-results-entry-display');
+                if (display) display.textContent = input.value || '--:--';
+            });
+            window.resultsRecalculateRow?.(state.row);
         });
 
         bhInput?.addEventListener('input', () => {
