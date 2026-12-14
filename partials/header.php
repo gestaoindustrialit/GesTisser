@@ -408,6 +408,9 @@ header('Content-Type: text/html; charset=UTF-8');
                             <p class="mb-2"><strong><?= h((string) ($activeBreak['break_type'] ?? 'Pausa')) ?></strong> em curso: <?= h((string) ($activeBreak['code'] ?? '')) ?> | <?= h((string) ($activeBreak['label'] ?? '')) ?></p>
                             <p class="small text-secondary">Iniciada às <?= h(date('H:i', strtotime((string) ($activeBreak['started_at'] ?? 'now')))) ?>.</p>
                             <div class="display-5 fw-bold text-center text-danger mb-3" id="navbarBreakElapsed">00:00:00</div>
+                            <a id="navbarBreakSwitchUser" class="btn btn-primary btn-lg w-100 mb-3 fw-semibold" href="logout.php?next=pin">
+                                <i class="bi bi-person-gear" aria-hidden="true"></i> Trocar de utilizador
+                            </a>
                             <div class="mb-2 <?= (int) ($activeBreak['requires_comment'] ?? 0) === 1 ? '' : 'd-none' ?>">
                                 <label class="form-label">Comentário</label>
                                 <textarea class="form-control" name="break_comment" rows="3" placeholder="Comentário obrigatório para terminar" <?= (int) ($activeBreak['requires_comment'] ?? 0) === 1 ? 'required' : '' ?>></textarea>
@@ -439,11 +442,7 @@ header('Content-Type: text/html; charset=UTF-8');
                         <?php endif; ?>
                     </div>
                     <div class="modal-footer">
-                        <?php if ($activeBreak): ?>
-                            <a class="btn btn-outline-secondary me-auto" href="logout.php?next=pin">
-                                <i class="bi bi-person-gear" aria-hidden="true"></i> Trocar de utilizador
-                            </a>
-                        <?php else: ?>
+                        <?php if (!$activeBreak): ?>
                             <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
                         <?php endif; ?>
                         <button type="submit" class="btn fw-semibold <?= $activeBreak ? 'btn-danger' : 'btn-success' ?>">
