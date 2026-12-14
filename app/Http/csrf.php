@@ -26,25 +26,44 @@ if (!function_exists('validate_csrf_or_abort')) {
             return true;
         }
 
-        $submitted = (string) ($_POST['_token'] ?? '');
-        $expected = (string) ($_SESSION['_csrf_token'] ?? '');
-        $valid = $submitted !== '' && $expected !== '' && hash_equals($expected, $submitted);
+        $submitted = $_POST['_token'] ?? '';
+        $expected = $_SESSION['_csrf_token'] ?? '';
+        $valid = is_string($submitted) && is_string($expected) && $submitted !== '' && $expected !== '' && hash_equals($expected, $submitted);
 
         if ($valid) {
             return true;
         }
 
         if (isset($GLOBALS['pdo']) && $GLOBALS['pdo'] instanceof PDO) {
-            $stmt = $GLOBALS['pdo']->prepare('INSERT INTO csrf_failures(user_id, endpoint, ip_address) VALUES (?, ?, ?)');
-            $stmt->execute([
-                isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null,
-                (string) ($_SERVER['REQUEST_URI'] ?? ''),
-                (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
-            ]);
+            try {
+                $stmt = $GLOBALS['pdo']->prepare('INSERT INTO csrf_failures(user_id, endpoint, ip_address) VALUES (?, ?, ?)');
+                $stmt->execute([
+                    isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null,
+                    (string) ($_SERVER['SCRIPT_NAME'] ?? ''),
+                    (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
+                ]);
+            } catch (Throwable $error) {
+                // A failed audit write must never authorize the request or replace the 419.
+                error_log('[GesTisser] Falha ao registar recusa CSRF em ' . basename((string) ($_SERVER['SCRIPT_NAME'] ?? '')) . ' (' . $error->getCode() . ')');
+            }
         }
 
         if ($strict) {
             http_response_code(419);
+            header('Cache-Control: no-store');
+            $page = basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''));
+            if ($page === 'login.php' || $page === 'shopfloor.php') {
+                $retry = $page;
+                if ($page === 'login.php' && (isset($_POST['pin_entry']) || ($_GET['mode'] ?? '') === 'pin')) {
+                    $retry .= '?mode=pin';
+                }
+                header('Content-Type: text/html; charset=UTF-8');
+                echo '<!doctype html><html lang="pt"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">';
+                echo '<title>Atualizar sessão</title><main style="font:18px system-ui;max-width:32rem;margin:10vh auto;padding:1rem">';
+                echo '<h1>Atualize a sessão</h1><p>O pedido não foi executado. Confirme o utilizador antes de repetir a ação.</p>';
+                echo '<a style="display:inline-block;padding:1rem;background:#286ca2;color:white;border-radius:8px" href="' . $retry . '">Voltar e atualizar</a>';
+                exit('<p>Referência 419 · CSRF</p></main></html>');
+            }
             exit('Pedido inválido (CSRF).');
         }
 

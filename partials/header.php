@@ -344,6 +344,7 @@ header('Content-Type: text/html; charset=UTF-8');
                 <?php endif; ?>
                 <?php if (isset($navbarClockControl) && is_array($navbarClockControl)): ?>
                     <form method="post" action="<?= h((string) ($navbarClockControl['form_action'] ?? 'shopfloor.php')) ?>" class="gt-clock-form">
+                        <?= csrf_input() ?>
                         <input type="hidden" name="action" value="clock_entry">
                         <input type="hidden" name="entry_type" value="<?= h((string) ($navbarClockControl['entry_type'] ?? 'entrada')) ?>">
                         <?php if (($navbarClockControl['entry_type'] ?? 'entrada') === 'saida'): ?><input type="hidden" name="stop_machine" value="0" data-stop-machine-field><?php endif; ?>
@@ -399,6 +400,7 @@ header('Content-Type: text/html; charset=UTF-8');
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
                 <form method="post" action="<?= h((string) ($navbarBreakControl['form_action'] ?? 'shopfloor.php')) ?>">
+                    <?= csrf_input() ?>
                     <div class="modal-header">
                         <h2 class="modal-title fs-5" id="navbarBreakModalLabel"><?= $activeBreak ? 'Terminar pausa/paragem' : 'Iniciar pausa/paragem' ?></h2>
                         <?php if (!$activeBreak): ?>

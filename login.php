@@ -119,6 +119,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (password_verify($password, (string) ($pendingUser['password'] ?? ''))) {
                     update_remembered_login($email, $rememberLogin);
                     session_regenerate_id(true);
+                    unset($_SESSION['_csrf_token']);
                     $_SESSION['user_id'] = (int) $pendingUser['id'];
                     $_SESSION['login_at'] = date('Y-m-d H:i:s');
                     $_SESSION['login_mode'] = 'password';
@@ -159,6 +160,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($matchedPinUser) {
                     update_remembered_login($email, $rememberLogin);
                     session_regenerate_id(true);
+                    unset($_SESSION['_csrf_token']);
                     $_SESSION['user_id'] = (int) $matchedPinUser['id'];
                     $_SESSION['login_at'] = date('Y-m-d H:i:s');
                     $_SESSION['login_mode'] = 'pin';

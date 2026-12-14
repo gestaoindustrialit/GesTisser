@@ -29,6 +29,10 @@ if (!$isAdmin && !in_array($profile, ['Utilizador', 'Produção', 'Chefias', 'RH
     exit('Acesso reservado aos perfis Utilizador, Produção, Chefias e RH.');
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    validate_csrf_or_abort(true);
+}
+
 // Serve only attachments for the active workstation under the Shopfloor access check.
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['machine_document'])) {
     require_once __DIR__ . '/app/Services/MachineAttachment.php';
@@ -102,7 +106,6 @@ foreach ($workCenters as $workCenterRow) {
  * from localStorage after every login and this action validates it server-side.
  */
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && trim((string) ($_POST['action'] ?? '')) === 'select_work_center') {
-    validate_csrf_or_abort(true);
     $requestedWorkCenterId = (int) ($_POST['work_center_id'] ?? 0);
     if (!isset($workCentersById[$requestedWorkCenterId])) {
         $_SESSION['shopfloor_work_center_id'] = null;
@@ -154,7 +157,6 @@ if (($_GET['action'] ?? '') === 'lookup_stock_unit') {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'adjust_stock_label') {
-    validate_csrf_or_abort(true);
     try {
         if (!gt_erp_user_can($pdo, $user ?: [], 'erp.shopfloor.execute')) throw new RuntimeException('Sem permissão para acertar quantidades no Shopfloor.');
         $unit = $operationConsumptionService->adjustUnit((string)($_POST['unit_type']??''), (string)($_POST['label_number']??''), (float)($_POST['weight_kg']??-1), (float)($_POST['metres']??-1), (float)($_POST['expected_weight']??-1), (float)($_POST['expected_metres']??-1), (string)($_POST['reason']??''), $userId, (string)($_POST['idempotency_key']??''));
@@ -334,9 +336,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($action === 'ack_of_document') {
         $documentId = (int) ($_POST['document_id'] ?? 0);
-        $stmt = $pdo->prepare('INSERT OR IGNORE INTO erp_production_order_document_acknowledgements(document_id, user_id) VALUES (?, ?)');
-        $stmt->execute([$documentId, $userId]);
-        $flashSuccess = 'Documento da OF confirmado.';
+        // The document may have been removed while the operator had this form open.
+        $stmt = $pdo->prepare('INSERT OR IGNORE INTO erp_production_order_document_acknowledgements(document_id, user_id)
+            SELECT id, ? FROM erp_production_order_documents WHERE id = ?');
+        $stmt->execute([$userId, $documentId]);
+        if ($stmt->rowCount() > 0) {
+            $flashSuccess = 'Documento da OF confirmado.';
+        } else {
+            $flashError = 'Documento já confirmado ou indisponível. Atualize a ordem de fabrico.';
+        }
     }
 
     if ($action === 'start_of_operation') {
@@ -574,6 +582,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
+    $validShopfloorDate = static function (string $value): bool {
+        return preg_match('/^([0-9]{4})-([0-9]{2})-([0-9]{2})$/D', $value, $parts) === 1
+            && checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1]);
+    };
+
     if ($action === 'submit_absence') {
         $requestType = trim((string) ($_POST['request_type'] ?? 'Dias inteiros'));
         if ($hasOpenClockEntryToday) {
@@ -601,9 +614,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $flashError = 'Selecione um motivo para comunicar ausência.';
         } elseif ($requestType === 'Dias inteiros' && ($startDate === '' || $endDate === '')) {
             $flashError = 'Preencha datas e selecione um motivo para comunicar ausência.';
+        } elseif ($requestType === 'Dias inteiros' && (!$validShopfloorDate($startDate) || !$validShopfloorDate($endDate))) {
+            $flashError = 'Indique datas de ausência válidas.';
         } elseif ($requestType === 'Dias inteiros' && $endDate < $startDate) {
             $flashError = 'A data final da ausência não pode ser anterior à inicial.';
-        } elseif ($requestType === 'Intervalo de tempo' && ($singleDate === '' || $startTime === '' || $endTime === '')) {
+        } elseif ($requestType === 'Intervalo de tempo' && (!$validShopfloorDate($singleDate) || $startTime === '' || $endTime === '')) {
             $flashError = 'Preencha data e horas para o intervalo de tempo.';
         } elseif ($requestType === 'Intervalo de tempo' && $endTime <= $startTime) {
             $flashError = 'A hora final deve ser posterior à hora inicial.';
@@ -693,7 +708,7 @@ $requestType,
         $endTime = trim((string) ($_POST['end_time'] ?? ''));
         $details = trim((string) ($_POST['details'] ?? ''));
 
-        if ($absenceId <= 0 || !in_array($requestType, ['Dias inteiros', 'Intervalo de tempo'], true) || !in_array($durationType, ['Completa', 'Parcial', 'Horas'], true) || $startDate === '' || $endDate === '' || $endDate < $startDate) {
+        if ($absenceId <= 0 || !in_array($requestType, ['Dias inteiros', 'Intervalo de tempo'], true) || !in_array($durationType, ['Completa', 'Parcial', 'Horas'], true) || !$validShopfloorDate($startDate) || !$validShopfloorDate($endDate) || $endDate < $startDate) {
             $flashError = 'Dados inválidos para editar ausência.';
         } elseif ($durationType === 'Horas' && !preg_match('/^\d{1,2}:\d{2}$/', $durationHours)) {
             $flashError = 'Indique a duração no formato hh:mm.';
@@ -788,6 +803,8 @@ $requestType,
             $flashError = 'Não é possível criar pedidos de férias enquanto o ponto do dia estiver aberto (sem saída).';
         } elseif ($startDate === '' || $endDate === '') {
             $flashError = 'Indique o período de férias.';
+        } elseif (!$validShopfloorDate($startDate) || !$validShopfloorDate($endDate)) {
+            $flashError = 'Indique datas de férias válidas.';
         } elseif ($endDate < $startDate) {
             $flashError = 'A data final das férias não pode ser anterior à inicial.';
         } else {
@@ -1427,6 +1444,7 @@ require __DIR__ . '/partials/header.php';
                     </div>
                     <div class="modal-footer">
                         <form method="post" class="w-100 d-grid">
+                            <?= csrf_input() ?>
                             <input type="hidden" name="action" value="acknowledge_announcement">
                             <input type="hidden" name="announcement_id" value="<?= (int) $pendingAnnouncementAck['id'] ?>">
                             <button type="submit" class="btn btn-primary btn-lg fw-semibold">Tomei conhecimento</button>
@@ -1451,7 +1469,7 @@ require __DIR__ . '/partials/header.php';
         <form method="get" class="row g-2 align-items-end mb-3" data-of-picker-form><div class="col-md-8"><label class="form-label" for="shopfloorOfSearch">Ordem de fabrico</label><input type="search" id="shopfloorOfSearch" class="form-control shopfloor-of-search" list="shopfloorOfOptions" autocomplete="off" enterkeyhint="search" inputmode="search" data-of-search value="<?= $selectedOf ? h($selectedOf['order_number'].' · '.$selectedOf['product_code'].' · '.$selectedOf['product_description']) : '' ?>" placeholder="Pesquisar por código, nome ou referência..."><input type="hidden" name="of_id" data-of-id value="<?= (int)$selectedOfId ?>"><datalist id="shopfloorOfOptions"><?php foreach ($productionOrders as $of): ?><option data-id="<?= (int)$of['id'] ?>" value="<?= h($of['order_number'].' · '.$of['product_code'].' · '.$of['product_description']) ?>"></option><?php endforeach; ?></datalist></div><div class="col-md-4"><button class="btn btn-primary w-100">Abrir OF</button></div></form>
         <?php if ($selectedOf): ?>
             <h3 class="h6">Documentos obrigatórios</h3>
-            <div class="list-group mb-3"><?php if (!$ofDocuments): ?><div class="list-group-item text-secondary">Sem documentos anexados.</div><?php endif; foreach ($ofDocuments as $doc): ?><div class="list-group-item d-flex justify-content-between gap-2"><div><strong><?= h($doc['title']) ?></strong><?php if (!empty($doc['document_url'])): ?> · <a target="_blank" href="<?= h($doc['document_url']) ?>">visualizar</a><?php endif; ?><div class="small text-secondary"><?= nl2br(h((string)$doc['body'])) ?></div></div><form method="post"><input type="hidden" name="action" value="ack_of_document"><input type="hidden" name="document_id" value="<?= (int)$doc['id'] ?>"><button class="btn btn-sm <?= (int)$doc['acknowledged']===1?'btn-success':'btn-outline-success' ?>"><?= (int)$doc['acknowledged']===1?'Confirmado':'Tomei conhecimento' ?></button></form></div><?php endforeach; ?></div>
+            <div class="list-group mb-3"><?php if (!$ofDocuments): ?><div class="list-group-item text-secondary">Sem documentos anexados.</div><?php endif; foreach ($ofDocuments as $doc): ?><div class="list-group-item d-flex justify-content-between gap-2"><div><strong><?= h($doc['title']) ?></strong><?php if (!empty($doc['document_url'])): ?> · <a target="_blank" href="<?= h($doc['document_url']) ?>">visualizar</a><?php endif; ?><div class="small text-secondary"><?= nl2br(h((string)$doc['body'])) ?></div></div><form method="post"><?= csrf_input() ?><input type="hidden" name="action" value="ack_of_document"><input type="hidden" name="document_id" value="<?= (int)$doc['id'] ?>"><button class="btn btn-sm <?= (int)$doc['acknowledged']===1?'btn-success':'btn-outline-success' ?>"><?= (int)$doc['acknowledged']===1?'Confirmado':'Tomei conhecimento' ?></button></form></div><?php endforeach; ?></div>
             <h3 class="h6">Operações</h3>
             <div class="shopfloor-operation-grid">
             <?php foreach ($ofOperations as $op):
@@ -1490,6 +1508,7 @@ require __DIR__ . '/partials/header.php';
                         </div>
                         <?php if ($isOpen): ?><div class="shopfloor-operation-live-time"><i class="bi bi-record-circle" aria-hidden="true"></i><span><?= $isPaused ? 'Em pausa' : 'Tempo atual' ?></span><strong class="<?= $isPaused ? 'text-warning' : 'text-primary' ?>" data-production-timer data-elapsed-seconds="<?= (int)($op['open_elapsed_seconds']??0) ?>" data-running="<?= $isPaused ? '0' : '1' ?>">00:00:00</strong></div><?php endif; ?>
                         <form method="post" id="<?=h($operationFormId)?>" class="row g-2 shopfloor-operation-actions">
+                            <?= csrf_input() ?>
                             <input type="hidden" name="action" value="<?= $isOpen ? 'stop_of_operation' : 'start_of_operation' ?>">
                             <?php if ($isOpen): ?><input type="hidden" name="entry_id" value="<?=(int)$op['open_entry_id']?>"><?php else: ?><input type="hidden" name="po_operation_id" value="<?=(int)$op['id']?>"><?php endif; ?>
                             <?php if ($showChecklist && $isOpen): ?><div class="col-12 border rounded bg-light p-2"><div class="fw-semibold mb-2"><?=($op['checklist_timing']??'')==='first'?'Checklist · primeira execução nesta OF':'Checklist · fim'?></div>
@@ -1511,7 +1530,7 @@ require __DIR__ . '/partials/header.php';
                         <?php else: ?>
                             <button class="shopfloor-operation-action <?= $isOpen ? 'is-stop' : 'is-start' ?>" type="submit" form="<?=h($operationFormId)?>" title="<?= $isOpen ? 'Terminar operação' : 'Iniciar operação' ?>" aria-label="<?= $isOpen ? 'Terminar operação' : 'Iniciar operação' ?>"><i class="bi <?= $isOpen ? 'bi-stop-fill' : 'bi-play-fill' ?>" aria-hidden="true"></i></button>
                         <?php endif; ?>
-                        <?php if ($isOpen && $canRunHere): ?><form method="post"><input type="hidden" name="action" value="<?= $isPaused ? 'resume_operation' : 'pause_operation' ?>"><input type="hidden" name="entry_id" value="<?=(int)$op['open_entry_id']?>"><button class="shopfloor-operation-action <?= $isPaused ? 'is-resume' : '' ?>" title="<?= $isPaused ? 'Retomar produção' : 'Pausar produção' ?>" aria-label="<?= $isPaused ? 'Retomar produção' : 'Pausar produção' ?>"><i class="bi <?= $isPaused ? 'bi-play-circle' : 'bi-pause-fill' ?>" aria-hidden="true"></i></button></form><?php endif; ?>
+                        <?php if ($isOpen && $canRunHere): ?><form method="post"><?= csrf_input() ?><input type="hidden" name="action" value="<?= $isPaused ? 'resume_operation' : 'pause_operation' ?>"><input type="hidden" name="entry_id" value="<?=(int)$op['open_entry_id']?>"><button class="shopfloor-operation-action <?= $isPaused ? 'is-resume' : '' ?>" title="<?= $isPaused ? 'Retomar produção' : 'Pausar produção' ?>" aria-label="<?= $isPaused ? 'Retomar produção' : 'Pausar produção' ?>"><i class="bi <?= $isPaused ? 'bi-play-circle' : 'bi-pause-fill' ?>" aria-hidden="true"></i></button></form><?php endif; ?>
                         <button type="button" class="shopfloor-operation-action" data-bs-toggle="modal" data-bs-target="#materialConsumptionModal-<?=(int)$op['id']?>" <?= $ofConsumptionMaterials ? 'title="Registar consumo" aria-label="Registar consumo"' : 'disabled title="Não existem materiais ativos" aria-label="Registar consumo indisponível"' ?>><i class="bi bi-box-seam" aria-hidden="true"></i></button>
                         <?php if(gt_erp_user_can($pdo,$user,'ink.prepare')):?><a class="shopfloor-operation-action" data-ink-open href="colorimetry.php?tab=stock&amp;production_order_id=<?=$selectedOfId?>" title="Consumir tinta preparada nesta OF" aria-label="Consumir tinta preparada nesta OF"><i class="bi bi-palette-fill" aria-hidden="true"></i></a><?php endif;?>
                         <?php if(!empty($op['product_label_enabled'])):?><button type="button" class="shopfloor-operation-action" data-bs-toggle="modal" data-bs-target="#productGoodsLabelModal" data-product-label-operation="<?=(int)$op['id']?>" data-product-label-quantity="<?=h((string)((float)$op['quantity_good']>0?$op['quantity_good']:$selectedOf['planned_quantity']))?>" title="Imprimir etiqueta" aria-label="Imprimir etiqueta"><i class="bi bi-tag" aria-hidden="true"></i></button><?php endif;?>
@@ -1533,9 +1552,9 @@ require __DIR__ . '/partials/header.php';
                                 <button type="button" class="btn <?= $suggestInk?'btn-primary':'btn-outline-primary' ?> flex-fill" data-consumption-mode="INK">🎨 Lata de tinta<?= $suggestInk?' · sugerido':''?></button>
                                 <button type="button" class="btn <?= !$suggestRoll&&!$suggestInk?'btn-primary':'btn-outline-primary' ?> flex-fill" data-consumption-mode="DIRECT">⚖ Consumo direto</button>
                             </div>
-                            <form method="post" data-unit-consumption-form class="border rounded p-3 mb-3 d-none"><input type="hidden" name="action" value="start_unit_consumption"><input type="hidden" name="po_operation_id" value="<?=(int)$op['id']?>"><input type="hidden" name="unit_type"><input type="hidden" name="idempotency_key" value="<?=h(bin2hex(random_bytes(16)))?>"><label class="form-label fw-semibold" data-unit-label>Nº da etiqueta</label><div class="input-group input-group-lg"><input class="form-control" name="label_number" autocomplete="off" enterkeyhint="search" required><button class="btn btn-outline-primary" type="button" data-lookup-unit>Pesquisar</button></div><div class="mt-3" data-unit-result aria-live="polite"></div><button class="btn btn-success btn-lg w-100 mt-3 d-none" data-confirm-unit>Usar esta unidade</button></form>
-                            <form method="post" data-material-consumption-form class="border rounded p-3 mb-3 d-none"><input type="hidden" name="action" value="register_material_consumption"><input type="hidden" name="po_operation_id" value="<?=(int)$op['id']?>"><input type="hidden" name="idempotency_key" value="<?=h(bin2hex(random_bytes(16)))?>"><div data-consumption-rows><div class="row g-2" data-consumption-row><div class="col-md-8"><label class="form-label">Material</label><select class="form-select" name="raw_material_id[]" data-consumption-material required><option value="">Escolher…</option><?php foreach($ofConsumptionMaterials as $material):?><option value="<?=(int)$material['id']?>" data-unit="<?=h((string)($material['unit_code']?:'un.'))?>"><?=h($material['code'].' · '.$material['description'])?></option><?php endforeach;?></select></div><div class="col"><label class="form-label">Quantidade (<span data-consumption-unit>un.</span>)</label><input class="form-control" type="number" name="quantity[]" min="0.001" step="0.001" inputmode="decimal" required></div></div></div><button type="button" class="btn btn-outline-primary mt-3" data-add-consumption-row>+ Adicionar consumo extra</button><template data-consumption-row-template><div class="row g-2 mt-1" data-consumption-row><div class="col-md-8"><select class="form-select" name="raw_material_id[]" data-consumption-material required><option value="">Escolher material…</option><?php foreach($ofConsumptionMaterials as $material):?><option value="<?=(int)$material['id']?>" data-unit="<?=h((string)($material['unit_code']?:'un.'))?>"><?=h($material['code'].' · '.$material['description'])?></option><?php endforeach;?></select></div><div class="col"><input class="form-control" type="number" name="quantity[]" min="0.001" step="0.001" required></div><div class="col-auto"><button type="button" class="btn btn-outline-danger" data-remove-consumption-row aria-label="Remover"><i class="bi bi-trash"></i></button></div></div></template><button class="btn btn-primary btn-lg w-100 mt-3">Registar consumo direto</button></form>
-                            <?php if($savedConsumptionRows):?><h3 class="h6 mt-4">Consumos reais da operação</h3><div class="list-group"><?php foreach($savedConsumptionRows as $used):?><div class="list-group-item"><div class="d-flex justify-content-between gap-2"><div><strong><?=h($used['label_number']?:$used['code'])?></strong><div class="small text-secondary"><?=h($used['description'])?></div></div><strong><?=h(shopfloor_format_quantity((float)$used['quantity']))?> <?=h($used['unit_code']?:'kg')?></strong></div><?php if($used['stock_unit_id']&&!$used['completed_at']):?><form method="post" class="row g-2 align-items-end mt-2"><input type="hidden" name="action" value="finish_unit_consumption"><input type="hidden" name="consumption_id" value="<?=(int)$used['id']?>"><input type="hidden" name="idempotency_key" value="<?=h(bin2hex(random_bytes(16)))?>"><div class="col"><label class="form-label">Restante (inicial: <?=h(shopfloor_format_quantity((float)$used['quantity_before']))?> kg)</label><input class="form-control" type="number" min="0" max="<?=h((string)$used['quantity_before'])?>" step="0.001" name="remaining_quantity" required></div><div class="col-auto"><button class="btn btn-primary">Fechar utilização</button></div><div class="col-auto"><button class="btn btn-outline-danger" name="finished_unit" value="1" formnovalidate>Unidade terminada</button></div></form><?php elseif($used['stock_unit_id']):?><a class="btn btn-sm btn-outline-secondary mt-2" target="_blank" rel="noopener" href="<?=h($used['stock_unit_type']==='ROLL'?'raw_material_roll_label.php':'raw_material_ink_label.php')?>?raw_material_id=<?=(int)$used['raw_material_id']?>&amp;<?= $used['stock_unit_type']==='ROLL'?'printed_label_id':'label_id' ?>=<?=(int)$used['stock_unit_id']?>&amp;print=1">Imprimir etiqueta atualizada</a><?php endif;?></div><?php endforeach;?></div><?php endif;?>
+                            <form method="post" data-unit-consumption-form class="border rounded p-3 mb-3 d-none"><?= csrf_input() ?><input type="hidden" name="action" value="start_unit_consumption"><input type="hidden" name="po_operation_id" value="<?=(int)$op['id']?>"><input type="hidden" name="unit_type"><input type="hidden" name="idempotency_key" value="<?=h(bin2hex(random_bytes(16)))?>"><label class="form-label fw-semibold" data-unit-label>Nº da etiqueta</label><div class="input-group input-group-lg"><input class="form-control" name="label_number" autocomplete="off" enterkeyhint="search" required><button class="btn btn-outline-primary" type="button" data-lookup-unit>Pesquisar</button></div><div class="mt-3" data-unit-result aria-live="polite"></div><button class="btn btn-success btn-lg w-100 mt-3 d-none" data-confirm-unit>Usar esta unidade</button></form>
+                            <form method="post" data-material-consumption-form class="border rounded p-3 mb-3 d-none"><?= csrf_input() ?><input type="hidden" name="action" value="register_material_consumption"><input type="hidden" name="po_operation_id" value="<?=(int)$op['id']?>"><input type="hidden" name="idempotency_key" value="<?=h(bin2hex(random_bytes(16)))?>"><div data-consumption-rows><div class="row g-2" data-consumption-row><div class="col-md-8"><label class="form-label">Material</label><select class="form-select" name="raw_material_id[]" data-consumption-material required><option value="">Escolher…</option><?php foreach($ofConsumptionMaterials as $material):?><option value="<?=(int)$material['id']?>" data-unit="<?=h((string)($material['unit_code']?:'un.'))?>"><?=h($material['code'].' · '.$material['description'])?></option><?php endforeach;?></select></div><div class="col"><label class="form-label">Quantidade (<span data-consumption-unit>un.</span>)</label><input class="form-control" type="number" name="quantity[]" min="0.001" step="0.001" inputmode="decimal" required></div></div></div><button type="button" class="btn btn-outline-primary mt-3" data-add-consumption-row>+ Adicionar consumo extra</button><template data-consumption-row-template><div class="row g-2 mt-1" data-consumption-row><div class="col-md-8"><select class="form-select" name="raw_material_id[]" data-consumption-material required><option value="">Escolher material…</option><?php foreach($ofConsumptionMaterials as $material):?><option value="<?=(int)$material['id']?>" data-unit="<?=h((string)($material['unit_code']?:'un.'))?>"><?=h($material['code'].' · '.$material['description'])?></option><?php endforeach;?></select></div><div class="col"><input class="form-control" type="number" name="quantity[]" min="0.001" step="0.001" required></div><div class="col-auto"><button type="button" class="btn btn-outline-danger" data-remove-consumption-row aria-label="Remover"><i class="bi bi-trash"></i></button></div></div></template><button class="btn btn-primary btn-lg w-100 mt-3">Registar consumo direto</button></form>
+                            <?php if($savedConsumptionRows):?><h3 class="h6 mt-4">Consumos reais da operação</h3><div class="list-group"><?php foreach($savedConsumptionRows as $used):?><div class="list-group-item"><div class="d-flex justify-content-between gap-2"><div><strong><?=h($used['label_number']?:$used['code'])?></strong><div class="small text-secondary"><?=h($used['description'])?></div></div><strong><?=h(shopfloor_format_quantity((float)$used['quantity']))?> <?=h($used['unit_code']?:'kg')?></strong></div><?php if($used['stock_unit_id']&&!$used['completed_at']):?><form method="post" class="row g-2 align-items-end mt-2"><?= csrf_input() ?><input type="hidden" name="action" value="finish_unit_consumption"><input type="hidden" name="consumption_id" value="<?=(int)$used['id']?>"><input type="hidden" name="idempotency_key" value="<?=h(bin2hex(random_bytes(16)))?>"><div class="col"><label class="form-label">Restante (inicial: <?=h(shopfloor_format_quantity((float)$used['quantity_before']))?> kg)</label><input class="form-control" type="number" min="0" max="<?=h((string)$used['quantity_before'])?>" step="0.001" name="remaining_quantity" required></div><div class="col-auto"><button class="btn btn-primary">Fechar utilização</button></div><div class="col-auto"><button class="btn btn-outline-danger" name="finished_unit" value="1" formnovalidate>Unidade terminada</button></div></form><?php elseif($used['stock_unit_id']):?><a class="btn btn-sm btn-outline-secondary mt-2" target="_blank" rel="noopener" href="<?=h($used['stock_unit_type']==='ROLL'?'raw_material_roll_label.php':'raw_material_ink_label.php')?>?raw_material_id=<?=(int)$used['raw_material_id']?>&amp;<?= $used['stock_unit_type']==='ROLL'?'printed_label_id':'label_id' ?>=<?=(int)$used['stock_unit_id']?>&amp;print=1">Imprimir etiqueta atualizada</a><?php endif;?></div><?php endforeach;?></div><?php endif;?>
                         </div>
                         <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Fechar</button></div>
                     </div></div>
@@ -1548,7 +1567,7 @@ require __DIR__ . '/partials/header.php';
                 $startChecklistItems = $operationChecklistService->items((int) $op['checklist_template_id']);
             ?>
                 <div class="modal fade shopfloor-checklist-modal" id="operationChecklistModal-<?= (int)$op['id'] ?>" tabindex="-1" aria-labelledby="operationChecklistTitle-<?= (int)$op['id'] ?>" aria-hidden="true" data-auto-show-checklist data-bs-backdrop="static" data-bs-keyboard="false">
-                    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content"><form method="post">
+                    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content"><form method="post"><?= csrf_input() ?>
                         <input type="hidden" name="action" value="validate_operation_checklist"><input type="hidden" name="po_operation_id" value="<?= (int)$op['id'] ?>">
                         <div class="modal-header"><div><span class="small text-success fw-bold text-uppercase">Produção iniciada</span><h2 class="modal-title fs-5" id="operationChecklistTitle-<?= (int)$op['id'] ?>">Checklist · <?= h($op['code'].' - '.$op['name']) ?></h2></div></div>
                         <div class="modal-body"><p class="text-secondary">A contagem de tempo já começou. Valide os pontos seguintes para continuar.</p>
@@ -1597,6 +1616,7 @@ require __DIR__ . '/partials/header.php';
 
         <div class="collapse mb-3" id="absenceFormPanel">
             <form method="post" class="shopfloor-form-grid shopfloor-form-grid-request" id="absenceRequestForm">
+                <?= csrf_input() ?>
                 <input type="hidden" name="action" value="submit_absence">
                 <div>
                     <label class="form-label">Tipo</label>
@@ -1713,6 +1733,7 @@ require __DIR__ . '/partials/header.php';
                     <tr class="collapse" id="justification-form-<?= (int) $absence['id'] ?>">
                         <td colspan="4" class="bg-transparent">
                             <form method="post" class="row g-2 align-items-end" enctype="multipart/form-data">
+                                <?= csrf_input() ?>
                                 <input type="hidden" name="action" value="submit_justification">
                                 <input type="hidden" name="absence_request_id" value="<?= (int) $absence['id'] ?>">
                                 <div class="col-md-10">
@@ -1790,12 +1811,14 @@ require __DIR__ . '/partials/header.php';
                                 <?php if (($rhAbsence['status'] ?? '') === 'Pendente Nível 2' || ($rhAbsence['status'] ?? '') === 'Pendente'): ?>
                                     <div class="d-inline-flex gap-2">
                                         <form method="post">
+                                            <?= csrf_input() ?>
                                             <input type="hidden" name="action" value="review_absence">
                                             <input type="hidden" name="absence_id" value="<?= (int) $rhAbsence['id'] ?>">
                                             <input type="hidden" name="decision" value="approve">
                                             <button class="btn btn-sm btn-outline-success">Aprovar</button>
                                         </form>
                                         <form method="post">
+                                            <?= csrf_input() ?>
                                             <input type="hidden" name="action" value="review_absence">
                                             <input type="hidden" name="absence_id" value="<?= (int) $rhAbsence['id'] ?>">
                                             <input type="hidden" name="decision" value="reject">
@@ -1811,6 +1834,7 @@ require __DIR__ . '/partials/header.php';
                         <tr class="collapse" id="edit-absence-<?= (int) $rhAbsence['id'] ?>">
                             <td colspan="5">
                                 <form method="post" class="row g-2 align-items-end">
+                                    <?= csrf_input() ?>
                                     <input type="hidden" name="action" value="edit_absence">
                                     <input type="hidden" name="absence_id" value="<?= (int) $rhAbsence['id'] ?>">
                                     <div class="col-md-2"><label class="form-label">Tipo</label><select class="form-select" name="request_type"><option value="Dias inteiros" <?= ($rhAbsence['request_type'] ?? '') === 'Dias inteiros' ? 'selected' : '' ?>>Dias inteiros</option><option value="Intervalo de tempo" <?= ($rhAbsence['request_type'] ?? '') === 'Intervalo de tempo' ? 'selected' : '' ?>>Intervalo</option></select></div>
@@ -1871,6 +1895,7 @@ require __DIR__ . '/partials/header.php';
 
         <div class="collapse mb-3" id="vacationFormPanel">
             <form method="post" class="shopfloor-form-grid">
+                <?= csrf_input() ?>
                 <input type="hidden" name="action" value="submit_vacation">
                 <div>
                     <label class="form-label">Início</label>
@@ -1928,6 +1953,7 @@ require __DIR__ . '/partials/header.php';
                 <?php if ($canManageAnnouncements): ?>
                     <h3 class="h6">Publicar comunicado</h3>
                     <form method="post" class="vstack gap-2 mb-4" data-user-picker-modal-target="#shopfloorAnnouncementUsersModal" data-user-picker-input-name="target_user_ids[]" data-user-picker-all-label="Todos os utilizadores Shopfloor" data-user-picker-selected-suffix="utilizadores selecionados">
+                        <?= csrf_input() ?>
                         <input type="hidden" name="action" value="publish_announcement">
                         <input type="text" name="title" class="form-control" placeholder="Título" required>
                         <textarea name="body" class="form-control" rows="3" placeholder="Mensagem" required></textarea>
@@ -2010,11 +2036,13 @@ require __DIR__ . '/partials/header.php';
                                 </div>
                                 <div class="d-flex gap-2">
                                     <form method="post">
+                                        <?= csrf_input() ?>
                                         <input type="hidden" name="action" value="toggle_announcement">
                                         <input type="hidden" name="announcement_id" value="<?= (int) $announcement['id'] ?>">
                                         <button type="submit" class="btn btn-sm btn-outline-secondary"><?= ((int) $announcement['is_active'] === 1) ? 'Desativar' : 'Ativar' ?></button>
                                     </form>
                                     <form method="post" onsubmit="return confirm('Eliminar este comunicado?');">
+                                        <?= csrf_input() ?>
                                         <input type="hidden" name="action" value="delete_announcement">
                                         <input type="hidden" name="announcement_id" value="<?= (int) $announcement['id'] ?>">
                                         <button type="submit" class="btn btn-sm btn-outline-danger">Eliminar</button>

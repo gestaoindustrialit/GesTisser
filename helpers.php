@@ -154,10 +154,15 @@ function require_login()
         // Artwork is a protected Shopfloor resource, not an ERP screen. Without
         // this exception a PIN-only terminal receives the shopfloor HTML through
         // a login redirect where PDF.js expects application/pdf.
-        $allowedPages = ['shopfloor.php', 'article_artwork.php', 'logout.php'];
+        $allowedPages = ['shopfloor.php', 'shopfloor_daily_indicators.php', 'article_artwork.php', 'logout.php'];
         if (!in_array($currentPage, $allowedPages, true)) {
             redirect('shopfloor.php');
         }
+    }
+
+    // The operator's own counters are polled every second, including on PIN terminals.
+    if ($currentPage === 'shopfloor_daily_indicators.php') {
+        return;
     }
 
     // A binary resource request must never turn into an HTML redirect because

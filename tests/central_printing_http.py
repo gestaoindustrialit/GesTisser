@@ -113,7 +113,9 @@ with tempfile.TemporaryDirectory(prefix='gestisser-http-smoke-') as directory:
             status,body,url=request('erp_settings.php',dict(print_action='prepare',_token=csrf))
             check(len(list((root/'storage/backups/printing').glob('printing-*.sql')))==1,'Repeated preparation does not duplicate backup or migration.')
             with sqlite3.connect(root/'database.sqlite') as database:
-                check(database.execute('SELECT COUNT(*) FROM erp_print_templates').fetchone()[0]==3,'Preparation supplies three reusable ERP models without duplication.')
+                models = [row[0] for row in database.execute('SELECT code FROM erp_print_templates ORDER BY code')]
+                check(models == ['finished_product_a4', 'prepared_ink_100x50', 'raw_material_ink_100x50', 'raw_material_roll_100x50'],
+                      'Preparation supplies the four ERP models without duplication.')
                 check(database.execute('SELECT COUNT(*) FROM erp_print_jobs').fetchone()[0]==0,'Preparation does not create print jobs.')
             check('ERP preparado para configurar e testar os agentes' in body,'ERP readiness checklist renders before any Windows machine is connected.')
             probe=subprocess.run([PHP,str(root/'scripts/prepare_central_printing.php'),'--apply'],cwd=root,capture_output=True,text=True)
