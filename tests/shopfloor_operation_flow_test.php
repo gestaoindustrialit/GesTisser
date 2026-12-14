@@ -57,4 +57,9 @@ operation_flow_check(strpos($shopfloor, 'shopfloor-operation-card') !== false, '
 operation_flow_check(strpos($shopfloor, '<table class="table table-sm shopfloor-table"') === false, 'As operações continuam a ser apresentadas em tabela.');
 operation_flow_check(strpos($styles, '.shopfloor-operation-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }') !== false, 'A grelha de operações não apresenta três cards por linha em tablet horizontal.');
 
+$breakModal = strstr($header, 'id="navbarBreakModal"');
+operation_flow_check($breakModal !== false && strpos(strstr($breakModal, '</form>', true), 'href="logout.php?next=pin"') !== false, 'A janela da paragem deve permitir trocar de utilizador sem submeter o formulário.');
+operation_flow_check(strpos($header, 'b.user_id = ? AND b.ended_at IS NULL') !== false && strpos($breakModal, 'showActiveBreakModal();') !== false, 'A paragem aberta do utilizador deve reaparecer em primeiro plano.');
+operation_flow_check(strpos($shopfloor, '$pendingAnnouncementAck && !$activeBreakEntry') !== false && strpos($shopfloor, "\$action !== 'stop_break' && \$pendingAnnouncementForAck") !== false, 'O comunicado deve aguardar até ser possível terminar a paragem.');
+
 echo "Fluxo de operações do Shopfloor validado.\n";

@@ -439,7 +439,11 @@ header('Content-Type: text/html; charset=UTF-8');
                         <?php endif; ?>
                     </div>
                     <div class="modal-footer">
-                        <?php if (!$activeBreak): ?>
+                        <?php if ($activeBreak): ?>
+                            <a class="btn btn-outline-secondary me-auto" href="logout.php?next=pin">
+                                <i class="bi bi-person-gear" aria-hidden="true"></i> Trocar de utilizador
+                            </a>
+                        <?php else: ?>
                             <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
                         <?php endif; ?>
                         <button type="submit" class="btn fw-semibold <?= $activeBreak ? 'btn-danger' : 'btn-success' ?>">

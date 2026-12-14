@@ -262,7 +262,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    if ($action !== 'acknowledge_announcement' && $pendingAnnouncementForAck) {
+    // Permitir terminar a paragem antes de apresentar o comunicado obrigatório.
+    if ($action !== 'acknowledge_announcement' && $action !== 'stop_break' && $pendingAnnouncementForAck) {
         $flashError = 'Tem de confirmar o comunicado pendente antes de continuar.';
     } else {
 
@@ -1275,7 +1276,7 @@ require __DIR__ . '/partials/header.php';
         </div>
     </div>
 
-    <?php if ($pendingAnnouncementAck): ?>
+    <?php if ($pendingAnnouncementAck && !$activeBreakEntry): ?>
         <div class="modal fade" id="shopfloorAnnouncementAcknowledgeModal" tabindex="-1" aria-labelledby="shopfloorAnnouncementAcknowledgeModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
             <div class="modal-dialog modal-lg modal-dialog-centered">
                 <div class="modal-content">
@@ -2033,7 +2034,7 @@ $articleArtworkPageCount = $articleArtworkPresentation['kind'] === 'pdf' ? Artic
 (() => {
     const modalElement = document.getElementById('shopfloorClockEntryRequiredModal');
     const hasOpenClockEntry = <?= $hasOpenClockEntryToday ? 'true' : 'false' ?>;
-    const showRequiredModal = <?= $showClockEntryRequiredModal ? 'true' : 'false' ?>;
+    const showRequiredModal = <?= $showClockEntryRequiredModal && !$activeBreakEntry ? 'true' : 'false' ?>;
     const showModal = () => {
         if (!modalElement || typeof bootstrap === 'undefined') return false;
         bootstrap.Modal.getOrCreateInstance(modalElement).show();
@@ -2131,6 +2132,7 @@ $articleArtworkPageCount = $articleArtworkPresentation['kind'] === 'pdf' ? Artic
 })();
 
 document.querySelectorAll('[data-auto-show-checklist]').forEach((modalElement) => {
+    if (document.getElementById('navbarBreakElapsed')) return;
     if (typeof bootstrap !== 'undefined') {
         bootstrap.Modal.getOrCreateInstance(modalElement, { backdrop: 'static', keyboard: false }).show();
     }
@@ -2438,6 +2440,7 @@ document.querySelectorAll('[id^="materialConsumptionModal-"]').forEach((modal) =
             });
         });
 
+        if (document.getElementById('navbarBreakElapsed')) return;
         if (document.getElementById('colorimetryModal')?.classList.contains('show')) return;
 
         if (!selectedServerId) {
