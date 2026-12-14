@@ -1,6 +1,8 @@
 (() => {
     const modal = document.getElementById('machineDocsModal');
     if (!modal) return;
+    // Keep the viewer outside the scaled Shopfloor workspace.
+    document.body.appendChild(modal);
     const dialog = modal.querySelector('.modal-dialog');
     const list = modal.querySelector('.modal-body');
     const title = modal.querySelector('h2');
@@ -8,7 +10,7 @@
     const back = modal.querySelector('#docsBack');
     const preview = modal.querySelector('#docsPreview');
     const controls = modal.querySelector('#docsControls');
-    const [prev, next, minus, plus] = controls.querySelectorAll('button');
+    const [prev, next, minus, fit, plus] = controls.querySelectorAll('button');
     const stage = modal.querySelector('#docsStage');
     let current;
 
@@ -38,6 +40,7 @@
         const pageNumber = view.number;
         const version = ++view.version;
         if (view.render) view.render.cancel();
+        fit.textContent = Math.round(view.zoom * 100) + '%';
         prev.disabled = pageNumber === 1;
         next.disabled = pageNumber === view.pdf.numPages;
         minus.disabled = view.zoom <= 0.5;
@@ -47,7 +50,8 @@
             const page = await view.pdf.getPage(pageNumber);
             if (view !== current || version !== view.version) return;
             const size = page.getViewport({ scale: 1 });
-            const width = stage.clientWidth * view.zoom;
+            const fitWidth = Math.min(stage.clientWidth - 24, (stage.clientHeight - 24) * size.width / size.height);
+            const width = Math.max(1, fitWidth) * view.zoom;
             const height = width * size.height / size.width;
             // Keep each bitmap within the tablet's memory budget.
             const ratio = Math.min(window.devicePixelRatio || 1, 8192 / Math.max(width, height),
@@ -124,6 +128,7 @@
     prev.onclick = () => { current.number--; draw(current); };
     next.onclick = () => { current.number++; draw(current); };
     minus.onclick = () => { current.zoom -= 0.25; draw(current); };
+    fit.onclick = () => { current.zoom = 1; draw(current); };
     plus.onclick = () => { current.zoom += 0.25; draw(current); };
     back.onclick = reset;
     modal.addEventListener('hidden.bs.modal', reset);

@@ -1270,6 +1270,14 @@ require __DIR__ . '/partials/header.php';
                 <div class="modal-header">
                     <button type="button" class="btn btn-outline-primary me-3" hidden id="docsBack">‹ Lista</button>
                     <h2 class="modal-title text-truncate fs-5" id="machineDocsTitle">Documentação da máquina</h2>
+                    <div id="docsControls" hidden>
+                        <button type="button" class="btn" aria-label="Página anterior">‹</button>
+                        <span aria-live="polite"></span>
+                        <button type="button" class="btn" aria-label="Página seguinte">›</button>
+                        <button type="button" class="btn" aria-label="Reduzir">−</button>
+                        <button type="button" class="btn" id="docsFit" title="Ajustar à janela" aria-label="Ajustar à janela">100%</button>
+                        <button type="button" class="btn" aria-label="Ampliar">+</button>
+                    </div>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
                 </div>
                 <div class="modal-body">
@@ -1293,27 +1301,40 @@ require __DIR__ . '/partials/header.php';
                 </div>
                 <section id="docsPreview" hidden class="flex-grow-1 overflow-hidden">
                     <div class="d-flex flex-column h-100">
-                        <div id="docsControls" hidden class="text-center p-2 border-bottom">
-                            <button type="button" class="btn btn-outline-primary" aria-label="Página anterior">‹</button>
-                            <span class="mx-2" aria-live="polite"></span>
-                            <button type="button" class="btn btn-outline-primary" aria-label="Página seguinte">›</button>
-                            <button type="button" class="btn btn-outline-primary ms-3" aria-label="Reduzir">−</button>
-                            <button type="button" class="btn btn-outline-primary" aria-label="Ampliar">+</button>
-                        </div>
-                        <div id="docsStage" class="flex-grow-1 overflow-auto bg-light text-center" role="region" aria-label="Pré-visualização"></div>
+                        <div id="docsStage" class="flex-grow-1 overflow-auto text-center" role="region" aria-label="Pré-visualização"></div>
                     </div>
                 </section>
             </div>
         </div>
     </div>
     <style>
-        #machineDocsModal .modal-fullscreen { max-width: none; margin: 0; height: 100%; }
-        #machineDocsModal .modal-fullscreen .modal-content { height: 100%; max-height: 100%; }
-        #machineDocsModal .btn { min-width: 46px; min-height: 46px; font-size: 1.15rem; }
-        #docsBack { white-space: nowrap; }
-        #docsStage canvas, #docsStage img { display: block; margin: auto; max-width: none; }
+        #machineDocsModal { padding: 0 !important; }
+        #machineDocsModal .modal-fullscreen { width: 100%; max-width: none; margin: 0; height: 100%; }
+        #machineDocsModal .modal-fullscreen .modal-content { height: 100%; max-height: 100%; border: none; border-radius: 0; }
+        #machineDocsModal .modal-fullscreen .modal-header {
+            background: #142d46; color: white; border: 0; border-radius: 0;
+            gap: 12px; padding: 10px 16px; flex-wrap: wrap;
+        }
+        #machineDocsModal .modal-fullscreen h2 { flex: 1; min-width: 0; font-size: 1rem !important; color: inherit; }
+        #machineDocsModal .modal-fullscreen .btn-close { filter: invert(1); opacity: 1; margin: 0; padding: 15px; }
+        #machineDocsModal .btn { min-width: 46px; min-height: 46px; color: white; border: none; font-size: 1.4rem; line-height: 1; }
+        #machineDocsModal #docsBack { white-space: nowrap; background: #286ca2; font-size: 1rem; }
+        #docsControls:not([hidden]) { display: flex; align-items: center; background: #0c2036; border-radius: 12px; font-variant-numeric: tabular-nums; }
+        #docsControls span { min-width: 56px; text-align: center; }
+        #docsControls button[aria-label="Reduzir"] { box-shadow: -1px 0 #39506a; }
+        #machineDocsModal #docsFit { font-size: .95rem; min-width: 68px; color: #a7dafa; }
+        #machineDocsModal .btn:hover { background: #335573; }
+        #machineDocsModal .btn:disabled { opacity: .4; }
+        #docsStage { display: flex; background: #dce5ee; overscroll-behavior: contain; }
+        #docsStage canvas, #docsStage img { flex: none; display: block; margin: auto; max-width: none; box-shadow: 0 3px 14px #162d4829; }
+        #docsStage img { height: 100%; object-fit: contain; }
+        @media (max-width: 740px) {
+            #docsControls { order: 4; margin: auto; }
+            #machineDocsModal .modal-fullscreen .modal-header { padding: 6px; gap: 6px; }
+            #machineDocsModal .modal-fullscreen h2 { flex-basis: calc(100% - 180px); }
+        }
     </style>
-    <script defer src="assets/machine-preview.js?v=1"></script>
+    <script defer src="assets/machine-preview.js?v=2"></script>
     <?php endif; ?>
 
     <div class="modal fade" id="workCenterModal" tabindex="-1" aria-labelledby="workCenterModalLabel" aria-hidden="true" data-requires-selection="<?= $selectedWorkCenter ? '0' : '1' ?>">
