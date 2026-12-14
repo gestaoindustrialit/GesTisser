@@ -13,6 +13,59 @@
     const [prev, next, minus, fit, plus] = controls.querySelectorAll('button');
     const stage = modal.querySelector('#docsStage');
     let current;
+    let compatibility;
+
+    // Classic bundle includes the PDF worker for WebViews without module workers.
+    function compatibleReader() {
+        if (!compatibility) {
+            compatibility = new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = 'assets/pdfjs/compat.js?v=41038-1';
+                script.onload = () => {
+                    if (window.pdfjsLib && window.pdfjsWorker) resolve(window.pdfjsLib);
+                    else reject(new Error('PDF compatibility'));
+                };
+                script.onerror = reject;
+                document.head.appendChild(script);
+            }).catch(error => {
+                compatibility = null;
+                throw error;
+            });
+        }
+        return compatibility;
+    }
+
+    async function loadPdf(view, data, legacy) {
+        const lib = legacy ? await compatibleReader() : await import('./pdfjs/pdf.min.js?v=41038-1');
+        if (current !== view) return;
+        if (!legacy) {
+            lib.GlobalWorkerOptions.workerSrc = new URL('assets/pdfjs/pdf.worker.min.js?v=41038-1', document.baseURI).href;
+        }
+        view.task = lib.getDocument({ data, isEvalSupported: false });
+        view.pdf = await view.task.promise;
+        if (current !== view) return;
+        controls.hidden = false;
+        draw(view);
+    }
+
+    async function retryPdf(view) {
+        if (current !== view) return;
+        if (view.legacy) return fail(view, 'Não foi possível ler o PDF. Verifique o ficheiro ou atualize a aplicação. (PDF-02)');
+        view.legacy = true;
+        view.version++;
+        controls.hidden = true;
+        stage.textContent = 'A abrir em modo de compatibilidade…';
+        view.pdf = null;
+        if (view.task) view.task.destroy().catch(() => {});
+        try {
+            // The first worker may have transferred ownership of the buffer.
+            const response = await fetch(view.button.dataset.source, { signal: view.abort.signal, cache: 'no-store' });
+            if (!response.ok) return fail(view, 'Documento indisponível (HTTP ' + response.status + ').');
+            await loadPdf(view, await response.arrayBuffer(), true);
+        } catch (error) {
+            fail(view, 'Não foi possível iniciar o leitor de PDF. (PDF-01)');
+        }
+    }
 
     function reset() {
         const old = current;
@@ -30,10 +83,10 @@
         if (old && modal.classList.contains('show')) old.button.focus();
     }
 
-    function fail(view) {
+    function fail(view, message) {
         if (current !== view) return;
         controls.hidden = true;
-        stage.textContent = 'Não foi possível apresentar este documento na aplicação.';
+        stage.textContent = message || 'Não foi possível apresentar este documento na aplicação.';
     }
 
     async function draw(view) {
@@ -64,12 +117,13 @@
             view.render = page.render({ canvasContext: canvas.getContext('2d'), viewport });
             await view.render.promise;
             if (view !== current || version !== view.version) return;
-            stage.replaceChildren(canvas);
+            stage.textContent = '';
+            stage.appendChild(canvas);
             if (pageNumber !== view.shown) stage.scrollTop = stage.scrollLeft = 0;
             view.shown = pageNumber;
             page.cleanup();
         } catch (error) {
-            if (version === view.version) fail(view);
+            if (version === view.version) retryPdf(view);
         }
     }
 
@@ -95,7 +149,9 @@
                 return;
             }
             const response = await fetch(url, { signal: view.abort.signal });
-            if (!response.ok || current !== view) return fail(view);
+            if (current !== view) return;
+            if (!response.ok) return fail(view, 'Documento indisponível (HTTP ' + response.status + '). Confirme o posto selecionado.');
+            if (response.redirected && /login\.php/.test(response.url)) return fail(view, 'Sessão expirada. Volte a entrar.');
             const type = response.headers.get('Content-Type') || '';
             if (/^image\/(png|jpeg|webp)/i.test(type)) {
                 const img = new Image();
@@ -110,14 +166,12 @@
                 pre.textContent = await response.text();
                 if (current === view) stage.replaceChildren(pre);
             } else if (/^application\/pdf/i.test(type) || /\.pdf$/i.test(title.textContent) || /\.pdf$/i.test(path)) {
-                const [lib, data] = await Promise.all([import('./pdfjs/pdf.min.js'), response.arrayBuffer()]);
-                if (current !== view) return;
-                lib.GlobalWorkerOptions.workerSrc = new URL('assets/pdfjs/pdf.worker.min.js', document.baseURI).href;
-                view.task = lib.getDocument({ data, isEvalSupported: false });
-                view.pdf = await view.task.promise;
-                if (current !== view) return;
-                controls.hidden = false;
-                draw(view);
+                try {
+                    view.legacy = !!compatibility;
+                    await loadPdf(view, await response.arrayBuffer(), view.legacy);
+                } catch (error) {
+                    retryPdf(view);
+                }
             } else {
                 stage.textContent = 'Este formato não permite pré-visualização. Peça uma versão em PDF.';
             }

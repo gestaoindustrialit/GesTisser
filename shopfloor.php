@@ -1334,7 +1334,7 @@ require __DIR__ . '/partials/header.php';
             #machineDocsModal .modal-fullscreen h2 { flex-basis: calc(100% - 180px); }
         }
     </style>
-    <script defer src="assets/machine-preview.js?v=2"></script>
+    <script defer src="assets/machine-preview.js?v=3"></script>
     <?php endif; ?>
 
     <div class="modal fade" id="workCenterModal" tabindex="-1" aria-labelledby="workCenterModalLabel" aria-hidden="true" data-requires-selection="<?= $selectedWorkCenter ? '0' : '1' ?>">
