@@ -313,6 +313,9 @@ header('Content-Type: text/html; charset=UTF-8');
                         <button type="button" class="btn btn-sm <?= $selectedWorkCenter ? 'btn-outline-primary' : 'btn-warning' ?> fw-semibold" data-bs-toggle="modal" data-bs-target="#workCenterModal" aria-label="<?= h($selectedWorkCenter ? 'Alterar centro de trabalho: ' . (string) $selectedWorkCenter['code'] . ' · ' . (string) $selectedWorkCenter['name'] : 'Escolher centro de trabalho') ?>" title="<?= h($selectedWorkCenter ? (string) $selectedWorkCenter['code'] . ' · ' . (string) $selectedWorkCenter['name'] : 'Escolher centro de trabalho') ?>">
                             <i class="bi bi-geo-alt-fill" aria-hidden="true"></i>
                         </button>
+                        <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#machineDocsModal" aria-label="Documentação da máquina" title="Documentação da máquina">
+                            <i class="bi bi-book" aria-hidden="true"></i>
+                        </button>
                     <?php endif; ?>
                     <button type="button" class="btn btn-sm btn-warning fw-semibold" data-bs-toggle="modal" data-bs-target="#productionLabelModal" aria-label="Etiquetas" title="Etiquetas">
                         <i class="bi bi-tags-fill" aria-hidden="true"></i>

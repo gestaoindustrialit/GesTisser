@@ -78,6 +78,24 @@ if (!isset($workCentersById[$selectedWorkCenterId])) {
 }
 $selectedWorkCenter = $selectedWorkCenterId > 0 ? $workCentersById[$selectedWorkCenterId] : null;
 $selectedWorkCenterMachineId = (int) ($selectedWorkCenter['machine_id'] ?? 0);
+$docsMachine = null;
+$machineDocuments = [];
+$machineManual = '';
+if ($selectedWorkCenterMachineId > 0 && (int) $selectedWorkCenter['is_active'] === 1) {
+    $docsStmt = $pdo->prepare('SELECT id, code, name, manual_url FROM erp_machines WHERE id = ? AND deleted_at IS NULL');
+    $docsStmt->execute([$selectedWorkCenterMachineId]);
+    $docsMachine = $docsStmt->fetch(PDO::FETCH_ASSOC);
+    if ($docsMachine) {
+        $manualUrl = trim((string) $docsMachine['manual_url']);
+        if (filter_var($manualUrl, FILTER_VALIDATE_URL) && preg_match('~^https?://~i', $manualUrl)) {
+            $machineManual = $manualUrl;
+        }
+        $docsStmt = $pdo->prepare('SELECT id, original_name FROM erp_machine_attachments WHERE machine_id = ? AND deleted_at IS NULL ORDER BY original_name COLLATE NOCASE');
+        $docsStmt->execute([$selectedWorkCenterMachineId]);
+        $machineDocuments = $docsStmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+}
+
 
 if (($_GET['action'] ?? '') === 'lookup_stock_unit') {
     header('Content-Type: application/json; charset=utf-8');
@@ -1242,6 +1260,38 @@ require __DIR__ . '/partials/header.php';
           <div class="row g-3"><div class="col-7"><label class="form-label fw-semibold" for="productLabelQuantity">Quantidade</label><input class="form-control form-control-lg" id="productLabelQuantity" name="quantity" type="number" inputmode="decimal" min="0.001" step="0.001" required></div><div class="col-5"><label class="form-label fw-semibold" for="productLabelDate">Data</label><input class="form-control form-control-lg" id="productLabelDate" name="label_date" type="date" value="<?= date('Y-m-d') ?>" required></div><div class="col-12"><label class="form-label fw-semibold" for="productLabelCopies">N.º de etiquetas</label><div class="input-group input-group-lg"><button class="btn btn-outline-secondary" type="button" data-copy-step="-1" aria-label="Retirar uma etiqueta">−</button><input class="form-control text-center" id="productLabelCopies" name="copies" type="number" inputmode="numeric" min="1" max="99" value="1" required><button class="btn btn-outline-secondary" type="button" data-copy-step="1" aria-label="Adicionar uma etiqueta">+</button></div></div></div>
         </div><div class="modal-footer"><button class="btn btn-outline-primary btn-lg" name="mode" value="preview"><i class="bi bi-eye me-1"></i>Pré-visualizar</button><button class="btn btn-primary btn-lg" name="mode" value="print"><i class="bi bi-printer me-1"></i>Imprimir</button></div>
       </form></div></div>
+    </div>
+    <?php endif; ?>
+
+    <?php if ($selectedWorkCenter): ?>
+    <div class="modal fade" id="machineDocsModal" tabindex="-1" aria-labelledby="machineDocsTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 class="modal-title fs-5" id="machineDocsTitle">Documentação da máquina</h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-secondary">Posto · <?= h($selectedWorkCenter['code'] . ' · ' . $selectedWorkCenter['name']) ?></p>
+                    <?php if (!$docsMachine): ?>
+                        <p class="mb-0">Não há máquina disponível para este posto.</p>
+                    <?php else: ?>
+                        <p class="fw-semibold"><?= h($docsMachine['code'] . ' · ' . $docsMachine['name']) ?></p>
+                        <div class="list-group">
+                            <?php if ($machineManual !== ''): ?>
+                                <a class="list-group-item list-group-item-action py-3" target="_blank" rel="noopener noreferrer" href="<?= h($machineManual) ?>"><i class="bi bi-book me-2"></i>Manual da máquina</a>
+                            <?php endif; ?>
+                            <?php foreach ($machineDocuments as $machineDocument): ?>
+                                <a class="list-group-item list-group-item-action py-3 text-break" target="_blank" rel="noopener noreferrer" href="erp_machine_attachment.php?shopfloor=1&amp;id=<?= (int) $machineDocument['id'] ?>"><i class="bi bi-file-earmark-text me-2"></i><?= h($machineDocument['original_name']) ?></a>
+                            <?php endforeach; ?>
+                        </div>
+                        <?php if (!$machineDocuments && $machineManual === ''): ?>
+                            <p class="mb-0">Esta máquina ainda não tem documentação.</p>
+                        <?php endif; ?>
+                    <?php endif; ?>
+                </div>
+            </div>
+        </div>
     </div>
     <?php endif; ?>
 
