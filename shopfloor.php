@@ -1268,7 +1268,8 @@ require __DIR__ . '/partials/header.php';
         <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h2 class="modal-title fs-5" id="machineDocsTitle">Documentação da máquina</h2>
+                    <button type="button" class="btn btn-outline-primary me-3" hidden id="docsBack">‹ Lista</button>
+                    <h2 class="modal-title text-truncate fs-5" id="machineDocsTitle">Documentação da máquina</h2>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
                 </div>
                 <div class="modal-body">
@@ -1279,10 +1280,10 @@ require __DIR__ . '/partials/header.php';
                         <p class="fw-semibold"><?= h($docsMachine['code'] . ' · ' . $docsMachine['name']) ?></p>
                         <div class="list-group">
                             <?php if ($machineManual !== ''): ?>
-                                <a class="list-group-item list-group-item-action py-3" target="_blank" rel="noopener noreferrer" href="<?= h($machineManual) ?>"><i class="bi bi-book me-2"></i>Manual da máquina</a>
+                                <button type="button" class="list-group-item text-start list-group-item-action py-3" data-manual data-source="<?= h($machineManual) ?>"><i class="bi bi-book me-2"></i>Manual da máquina</button>
                             <?php endif; ?>
                             <?php foreach ($machineDocuments as $machineDocument): ?>
-                                <a class="list-group-item list-group-item-action py-3 text-break" target="_blank" rel="noopener noreferrer" href="erp_machine_attachment.php?shopfloor=1&amp;id=<?= (int) $machineDocument['id'] ?>"><i class="bi bi-file-earmark-text me-2"></i><?= h($machineDocument['original_name']) ?></a>
+                                <button type="button" class="list-group-item text-start list-group-item-action py-3 text-break" data-source="erp_machine_attachment.php?shopfloor=1&amp;id=<?= (int) $machineDocument['id'] ?>"><i class="bi bi-file-earmark-text me-2"></i><?= h($machineDocument['original_name']) ?></button>
                             <?php endforeach; ?>
                         </div>
                         <?php if (!$machineDocuments && $machineManual === ''): ?>
@@ -1290,9 +1291,29 @@ require __DIR__ . '/partials/header.php';
                         <?php endif; ?>
                     <?php endif; ?>
                 </div>
+                <section id="docsPreview" hidden class="flex-grow-1 overflow-hidden">
+                    <div class="d-flex flex-column h-100">
+                        <div id="docsControls" hidden class="text-center p-2 border-bottom">
+                            <button type="button" class="btn btn-outline-primary" aria-label="Página anterior">‹</button>
+                            <span class="mx-2" aria-live="polite"></span>
+                            <button type="button" class="btn btn-outline-primary" aria-label="Página seguinte">›</button>
+                            <button type="button" class="btn btn-outline-primary ms-3" aria-label="Reduzir">−</button>
+                            <button type="button" class="btn btn-outline-primary" aria-label="Ampliar">+</button>
+                        </div>
+                        <div id="docsStage" class="flex-grow-1 overflow-auto bg-light text-center" role="region" aria-label="Pré-visualização"></div>
+                    </div>
+                </section>
             </div>
         </div>
     </div>
+    <style>
+        #machineDocsModal .modal-fullscreen { max-width: none; margin: 0; height: 100%; }
+        #machineDocsModal .modal-fullscreen .modal-content { height: 100%; max-height: 100%; }
+        #machineDocsModal .btn { min-width: 46px; min-height: 46px; font-size: 1.15rem; }
+        #docsBack { white-space: nowrap; }
+        #docsStage canvas, #docsStage img { display: block; margin: auto; max-width: none; }
+    </style>
+    <script defer src="assets/machine-preview.js?v=1"></script>
     <?php endif; ?>
 
     <div class="modal fade" id="workCenterModal" tabindex="-1" aria-labelledby="workCenterModalLabel" aria-hidden="true" data-requires-selection="<?= $selectedWorkCenter ? '0' : '1' ?>">
