@@ -48,6 +48,15 @@
         draw(view);
     }
 
+    function requestError(response) {
+        if (response.status === 403) {
+            return response.headers.get('X-Shopfloor-Error') === 'profile'
+                ? 'Este perfil não tem acesso ao Shopfloor. (403-P)'
+                : 'O servidor recusou o pedido do documento. (403-S)';
+        }
+        return 'Documento indisponível (HTTP ' + response.status + '). Confirme o posto selecionado.';
+    }
+
     async function retryPdf(view) {
         if (current !== view) return;
         if (view.legacy) return fail(view, 'Não foi possível ler o PDF. Verifique o ficheiro ou atualize a aplicação. (PDF-02)');
@@ -60,7 +69,7 @@
         try {
             // The first worker may have transferred ownership of the buffer.
             const response = await fetch(view.button.dataset.source, { signal: view.abort.signal, cache: 'no-store' });
-            if (!response.ok) return fail(view, 'Documento indisponível (HTTP ' + response.status + ').');
+            if (!response.ok) return fail(view, requestError(response));
             await loadPdf(view, await response.arrayBuffer(), true);
         } catch (error) {
             fail(view, 'Não foi possível iniciar o leitor de PDF. (PDF-01)');
@@ -150,7 +159,7 @@
             }
             const response = await fetch(url, { signal: view.abort.signal });
             if (current !== view) return;
-            if (!response.ok) return fail(view, 'Documento indisponível (HTTP ' + response.status + '). Confirme o posto selecionado.');
+            if (!response.ok) return fail(view, requestError(response));
             if (response.redirected && /login\.php/.test(response.url)) return fail(view, 'Sessão expirada. Volte a entrar.');
             const type = response.headers.get('Content-Type') || '';
             if (/^text\/html/i.test(type) && !button.hasAttribute('data-manual')) {

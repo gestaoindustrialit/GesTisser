@@ -1,12 +1,4 @@
 <?php
-// PIN-only sessions can fetch protected documents through the Shopfloor route.
-// The attachment handler authenticates the user and checks the current station.
-if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['machine_document'])) {
-    define('SHOPFLOOR_MACHINE_DOCUMENT', true);
-    require __DIR__ . '/erp_machine_attachment.php';
-    exit;
-}
-
 require_once __DIR__.'/app/Services/CentralPrinting.php';
 require_once __DIR__ . '/helpers.php';
 require_once __DIR__ . '/app/Services/ShopfloorAttachment.php';
@@ -22,14 +14,6 @@ if (is_file($validatedHourBankCalculatorPath)) {
 require_once __DIR__ . '/hr_organization_lib.php';
 require_once __DIR__ . '/erp_migrations.php';
 require_login();
-gt_run_org_migrations($pdo);
-gt_erp_run_phase1_migrations($pdo);
-require_once __DIR__.'/app/Services/ColorimetryService.php';
-ColorimetryService::migrate($pdo);
-
-$userId = (int) $_SESSION['user_id'];
-$operationChecklistService = new OperationChecklistService($pdo);
-$operationConsumptionService = new OperationConsumptionService($pdo);
 $user = current_user($pdo);
 $profile = (string) ($user['access_profile'] ?? 'Utilizador');
 $isAdmin = (int) ($user['is_admin'] ?? 0) === 1;
@@ -38,10 +22,64 @@ $isChief = $profile === 'Chefias';
 $canManageAnnouncements = $isAdmin || $isRh;
 
 if (!$isAdmin && !in_array($profile, ['Utilizador', 'Produção', 'Chefias', 'RH'], true)) {
+    if (isset($_GET['machine_document'])) {
+        header('X-Shopfloor-Error: profile');
+    }
     http_response_code(403);
     exit('Acesso reservado aos perfis Utilizador, Produção, Chefias e RH.');
 }
 
+// Serve only attachments for the active workstation under the Shopfloor access check.
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['machine_document'])) {
+    require_once __DIR__ . '/app/Services/MachineAttachment.php';
+    $attachmentId = filter_input(INPUT_GET, 'machine_document', FILTER_VALIDATE_INT);
+    if (!$attachmentId || $attachmentId < 1) {
+        http_response_code(404);
+        exit('Documento não encontrado.');
+    }
+
+    $stmt = $pdo->prepare(
+        'SELECT a.* FROM erp_machine_attachments a '
+        . 'INNER JOIN erp_machines m ON m.id = a.machine_id '
+        . 'INNER JOIN erp_work_centers wc ON wc.machine_id = m.id AND wc.is_active = 1 '
+        . 'WHERE wc.id = ? AND a.id = ? AND a.deleted_at IS NULL AND m.deleted_at IS NULL LIMIT 1'
+    );
+    $stmt->execute([(int) ($_SESSION['shopfloor_work_center_id'] ?? 0), $attachmentId]);
+    $attachment = $stmt->fetch(PDO::FETCH_ASSOC);
+    $absolutePath = $attachment
+        ? gt_machine_attachment_path(__DIR__, (string) ($attachment['file_path'] ?? ''))
+        : '';
+
+    if (!$attachment || $absolutePath === '') {
+        http_response_code(404);
+        exit('Documento não encontrado.');
+    }
+
+    $mime = gt_machine_attachment_mime($absolutePath, (string) ($attachment['original_name'] ?? ''));
+    if ($mime === '') {
+        $mime = 'application/octet-stream';
+    }
+    $fileName = trim((string) ($attachment['original_name'] ?? 'documento')) ?: 'documento';
+    $asciiName = preg_replace('/[^A-Za-z0-9._-]/', '_', $fileName) ?: 'documento';
+
+    session_write_close();
+    header('Content-Type: ' . $mime);
+    header('Content-Length: ' . (string) filesize($absolutePath));
+    header('Content-Disposition: inline; filename="' . $asciiName . '"; filename*=UTF-8\'\'' . rawurlencode($fileName));
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store, max-age=0');
+    readfile($absolutePath);
+    exit;
+}
+
+gt_run_org_migrations($pdo);
+gt_erp_run_phase1_migrations($pdo);
+require_once __DIR__.'/app/Services/ColorimetryService.php';
+ColorimetryService::migrate($pdo);
+
+$userId = (int) $_SESSION['user_id'];
+$operationChecklistService = new OperationChecklistService($pdo);
+$operationConsumptionService = new OperationConsumptionService($pdo);
 $flashSuccess = null;
 $flashError = null;
 $showClockEntryRequiredModal = false;
@@ -1342,7 +1380,7 @@ require __DIR__ . '/partials/header.php';
             #machineDocsModal .modal-fullscreen h2 { flex-basis: calc(100% - 180px); }
         }
     </style>
-    <script defer src="assets/machine-preview.js?v=4"></script>
+    <script defer src="assets/machine-preview.js?v=5"></script>
     <?php endif; ?>
 
     <div class="modal fade" id="workCenterModal" tabindex="-1" aria-labelledby="workCenterModalLabel" aria-hidden="true" data-requires-selection="<?= $selectedWorkCenter ? '0' : '1' ?>">
