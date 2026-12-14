@@ -1,4 +1,12 @@
 <?php
+// PIN-only sessions can fetch protected documents through the Shopfloor route.
+// The attachment handler authenticates the user and checks the current station.
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['machine_document'])) {
+    define('SHOPFLOOR_MACHINE_DOCUMENT', true);
+    require __DIR__ . '/erp_machine_attachment.php';
+    exit;
+}
+
 require_once __DIR__.'/app/Services/CentralPrinting.php';
 require_once __DIR__ . '/helpers.php';
 require_once __DIR__ . '/app/Services/ShopfloorAttachment.php';
@@ -1291,7 +1299,7 @@ require __DIR__ . '/partials/header.php';
                                 <button type="button" class="list-group-item text-start list-group-item-action py-3" data-manual data-source="<?= h($machineManual) ?>"><i class="bi bi-book me-2"></i>Manual da máquina</button>
                             <?php endif; ?>
                             <?php foreach ($machineDocuments as $machineDocument): ?>
-                                <button type="button" class="list-group-item text-start list-group-item-action py-3 text-break" data-source="erp_machine_attachment.php?shopfloor=1&amp;id=<?= (int) $machineDocument['id'] ?>"><i class="bi bi-file-earmark-text me-2"></i><?= h($machineDocument['original_name']) ?></button>
+                                <button type="button" class="list-group-item text-start list-group-item-action py-3 text-break" data-source="shopfloor.php?machine_document=<?= (int) $machineDocument['id'] ?>"><i class="bi bi-file-earmark-text me-2"></i><?= h($machineDocument['original_name']) ?></button>
                             <?php endforeach; ?>
                         </div>
                         <?php if (!$machineDocuments && $machineManual === ''): ?>
@@ -1334,7 +1342,7 @@ require __DIR__ . '/partials/header.php';
             #machineDocsModal .modal-fullscreen h2 { flex-basis: calc(100% - 180px); }
         }
     </style>
-    <script defer src="assets/machine-preview.js?v=3"></script>
+    <script defer src="assets/machine-preview.js?v=4"></script>
     <?php endif; ?>
 
     <div class="modal fade" id="workCenterModal" tabindex="-1" aria-labelledby="workCenterModalLabel" aria-hidden="true" data-requires-selection="<?= $selectedWorkCenter ? '0' : '1' ?>">

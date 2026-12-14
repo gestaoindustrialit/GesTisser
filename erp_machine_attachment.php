@@ -4,7 +4,8 @@ require_once __DIR__ . '/app/Services/MachineAttachment.php';
 
 require_login();
 $user = current_user($pdo) ?: [];
-$fromShopfloor = ($_GET['shopfloor'] ?? '') === '1';
+$viaShopfloor = defined('SHOPFLOOR_MACHINE_DOCUMENT');
+$fromShopfloor = $viaShopfloor || ($_GET['shopfloor'] ?? '') === '1';
 if ($fromShopfloor) {
     if (!$user || (empty($user['is_admin']) && !in_array($user['access_profile'] ?? '', ['Utilizador', 'Produção', 'Chefias', 'RH'], true))) {
         http_response_code(403);
@@ -15,7 +16,7 @@ if ($fromShopfloor) {
     exit('Acesso reservado ao ERP.');
 }
 
-$attachmentId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
+$attachmentId = filter_input(INPUT_GET, $viaShopfloor ? 'machine_document' : 'id', FILTER_VALIDATE_INT);
 if (!$attachmentId || $attachmentId < 1) {
     http_response_code(404);
     exit('Documento não encontrado.');

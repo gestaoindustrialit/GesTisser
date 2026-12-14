@@ -2,6 +2,9 @@
 $shopfloor = (string) file_get_contents(__DIR__ . '/../shopfloor.php');
 $styles = (string) file_get_contents(__DIR__ . '/../assets/styles.css');
 function shopfloor_feedback_check($condition, $message) { if (!$condition) throw new RuntimeException($message); }
+shopfloor_feedback_check(strpos($shopfloor, 'data-source="shopfloor.php?machine_document=') !== false, 'Os anexos da máquina devem usar a rota permitida aos operadores com acesso exclusivo por PIN.');
+$machineHandler = (string) file_get_contents(__DIR__ . '/../erp_machine_attachment.php');
+shopfloor_feedback_check(strpos($machineHandler, 'require_login();') !== false && strpos($machineHandler, 'wc.machine_id = m.id') !== false && strpos($machineHandler, 'shopfloor_work_center_id') !== false, 'O anexo deve exigir sessão e pertencer à máquina do posto selecionado.');
 shopfloor_feedback_check(strpos($shopfloor, 'data-shopfloor-notification') !== false, 'A notificação flutuante não foi configurada.');
 shopfloor_feedback_check(strpos($shopfloor, 'data-bs-delay="7000"') !== false, 'A notificação não desaparece ao fim de sete segundos.');
 shopfloor_feedback_check(strpos($shopfloor, 'data-bs-dismiss="toast"') !== false, 'A notificação não dispõe de botão para fechar.');

@@ -153,6 +153,9 @@
             if (!response.ok) return fail(view, 'Documento indisponível (HTTP ' + response.status + '). Confirme o posto selecionado.');
             if (response.redirected && /login\.php/.test(response.url)) return fail(view, 'Sessão expirada. Volte a entrar.');
             const type = response.headers.get('Content-Type') || '';
+            if (/^text\/html/i.test(type) && !button.hasAttribute('data-manual')) {
+                return fail(view, 'O servidor devolveu uma página em vez do documento. Volte a entrar no Shopfloor. (PDF-03)');
+            }
             if (/^image\/(png|jpeg|webp)/i.test(type)) {
                 const img = new Image();
                 img.alt = title.textContent;
