@@ -13,7 +13,10 @@ if (is_file($validatedHourBankCalculatorPath)) {
 }
 require_once __DIR__ . '/hr_organization_lib.php';
 require_once __DIR__ . '/erp_migrations.php';
-require_login();
+$isBot = ShopfloorBot::sessionAccount($pdo) !== null;
+if (!$isBot) {
+    require_login();
+}
 $user = current_user($pdo);
 $profile = (string) ($user['access_profile'] ?? 'Utilizador');
 $isAdmin = (int) ($user['is_admin'] ?? 0) === 1;
@@ -34,6 +37,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // Serve only attachments for the active workstation under the Shopfloor access check.
+if ($isBot && isset($_GET['machine_document'])) {
+    http_response_code(403);
+    exit('Ação indisponível para a conta técnica.');
+}
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['machine_document'])) {
     require_once __DIR__ . '/app/Services/MachineAttachment.php';
     $attachmentId = filter_input(INPUT_GET, 'machine_document', FILTER_VALIDATE_INT);
@@ -81,7 +88,20 @@ gt_erp_run_phase1_migrations($pdo);
 require_once __DIR__.'/app/Services/ColorimetryService.php';
 ColorimetryService::migrate($pdo);
 
-$userId = (int) $_SESSION['user_id'];
+$userId = $isBot ? null : (int) $_SESSION['user_id'];
+$actorColumn = $isBot ? 'technical_account_id' : 'user_id';
+$actorId = $isBot ? ShopfloorBot::ACCOUNT_ID : $userId;
+$botAction = null;
+if ($isBot) {
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        $botAction = (string) ($_POST['action'] ?? '');
+    }
+    if (isset($_GET['action']) || ($botAction !== null
+        && !in_array($botAction, ['select_work_center', 'start_of_operation', 'stop_of_operation', 'pause_operation', 'resume_operation'], true))) {
+        http_response_code(403);
+        exit('Ação indisponível para a conta técnica.');
+    }
+}
 $operationChecklistService = new OperationChecklistService($pdo);
 $operationConsumptionService = new OperationConsumptionService($pdo);
 $flashSuccess = null;
@@ -107,21 +127,26 @@ foreach ($workCenters as $workCenterRow) {
  */
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && trim((string) ($_POST['action'] ?? '')) === 'select_work_center') {
     $requestedWorkCenterId = (int) ($_POST['work_center_id'] ?? 0);
-    if (!isset($workCentersById[$requestedWorkCenterId])) {
+    if (!isset($workCentersById[$requestedWorkCenterId]) || ($isBot && !(int) $workCentersById[$requestedWorkCenterId]['is_active'])) {
         $_SESSION['shopfloor_work_center_id'] = null;
         redirect('shopfloor.php?work_center_error=1');
     }
 
     $_SESSION['shopfloor_work_center_id'] = $requestedWorkCenterId;
-    log_app_event($pdo, $userId, 'shopfloor.work_center.select', 'Centro de trabalho selecionado no dispositivo.', [
+    $centerContext = [
         'work_center_id' => $requestedWorkCenterId,
         'work_center_code' => (string) $workCentersById[$requestedWorkCenterId]['code'],
-    ]);
+    ];
+    if ($isBot) {
+        ShopfloorBot::audit($pdo, 'shopfloor.work_center.select', $centerContext);
+    } else {
+        log_app_event($pdo, $userId, 'shopfloor.work_center.select', 'Centro de trabalho selecionado no dispositivo.', $centerContext);
+    }
     redirect('shopfloor.php?work_center_selected=1');
 }
 
 $selectedWorkCenterId = (int) ($_SESSION['shopfloor_work_center_id'] ?? 0);
-if (!isset($workCentersById[$selectedWorkCenterId])) {
+if (!isset($workCentersById[$selectedWorkCenterId]) || ($isBot && !(int) $workCentersById[$selectedWorkCenterId]['is_active'])) {
     $selectedWorkCenterId = 0;
     unset($_SESSION['shopfloor_work_center_id']);
 }
@@ -130,10 +155,11 @@ $selectedWorkCenterMachineId = (int) ($selectedWorkCenter['machine_id'] ?? 0);
 $docsMachine = null;
 $machineDocuments = [];
 $machineManual = '';
-if ($selectedWorkCenterMachineId > 0 && (int) $selectedWorkCenter['is_active'] === 1) {
+if (!$isBot && $selectedWorkCenterMachineId > 0 && (int) $selectedWorkCenter['is_active'] === 1) {
     $docsStmt = $pdo->prepare('SELECT id, code, name, manual_url FROM erp_machines WHERE id = ? AND deleted_at IS NULL');
     $docsStmt->execute([$selectedWorkCenterMachineId]);
     $docsMachine = $docsStmt->fetch(PDO::FETCH_ASSOC);
+    $docsStmt->closeCursor();
     if ($docsMachine) {
         $manualUrl = trim((string) $docsMachine['manual_url']);
         if (filter_var($manualUrl, FILTER_VALIDATE_URL) && preg_match('~^https?://~i', $manualUrl)) {
@@ -216,10 +242,14 @@ if (!function_exists('shopfloor_operation_can_run_at_work_center')) {
 }
 $sessionLoginAt = trim((string) ($_SESSION['login_at'] ?? ''));
 $todayLocalDate = date('Y-m-d');
-$latestClockEntryTodayStmt = $pdo->prepare('SELECT entry_type FROM shopfloor_time_entries WHERE user_id = ? AND date(occurred_at) = ? ORDER BY occurred_at DESC, id DESC LIMIT 1');
-$latestClockEntryTodayStmt->execute([$userId, $todayLocalDate]);
-$latestClockEntryToday = (string) ($latestClockEntryTodayStmt->fetchColumn() ?: '');
-$hasOpenClockEntryToday = $latestClockEntryToday === 'entrada';
+$hasOpenClockEntryToday = false;
+if (!$isBot) {
+    $latestClockEntryTodayStmt = $pdo->prepare('SELECT entry_type FROM shopfloor_time_entries WHERE user_id = ? AND date(occurred_at) = ? ORDER BY occurred_at DESC, id DESC LIMIT 1');
+    $latestClockEntryTodayStmt->execute([$userId, $todayLocalDate]);
+    $latestClockEntryToday = (string) ($latestClockEntryTodayStmt->fetchColumn() ?: '');
+    $latestClockEntryTodayStmt->closeCursor();
+    $hasOpenClockEntryToday = $latestClockEntryToday === 'entrada';
+}
 if (isset($_GET['announcement_ack_required'])) {
     $flashError = 'Tem de validar o conhecimento do comunicado pendente para continuar.';
 }
@@ -270,12 +300,14 @@ if (!function_exists('shopfloor_resolve_absence_minutes')) {
 }
 
 if (!function_exists('shopfloor_pause_active_operation')) {
-    /** Stop the employee's production clock without completing the operation. */
-    function shopfloor_pause_active_operation(PDO $pdo, int $userId, string $reason): bool
+    /** Stop a production clock without completing the operation. */
+    function shopfloor_pause_active_operation(PDO $pdo, $userId, string $reason, int $technicalAccountId = 0): bool
     {
-        $entryStmt = $pdo->prepare('SELECT id FROM erp_operation_time_entries WHERE user_id = ? AND ended_at IS NULL AND status <> "paused" ORDER BY started_at DESC LIMIT 1');
-        $entryStmt->execute([$userId]);
+        $column = $technicalAccountId ? 'technical_account_id' : 'user_id';
+        $entryStmt = $pdo->prepare('SELECT id FROM erp_operation_time_entries WHERE ' . $column . ' = ? AND ended_at IS NULL AND status <> "paused" ORDER BY started_at DESC LIMIT 1');
+        $entryStmt->execute([$technicalAccountId ?: $userId]);
         $entryId = (int) ($entryStmt->fetchColumn() ?: 0);
+        $entryStmt->closeCursor();
         if ($entryId <= 0) {
             return false;
         }
@@ -288,10 +320,11 @@ if (!function_exists('shopfloor_pause_active_operation')) {
 
 if (!function_exists('shopfloor_resume_operation')) {
     /** Resume an entry and close the matching automatically-created stoppage. */
-    function shopfloor_resume_operation(PDO $pdo, int $entryId, int $userId): bool
+    function shopfloor_resume_operation(PDO $pdo, int $entryId, int $actorId, bool $isBot = false): bool
     {
-        $stmt = $pdo->prepare('UPDATE erp_operation_time_entries SET status = "running", pause_seconds = pause_seconds + CASE WHEN paused_at IS NOT NULL THEN CAST((julianday(CURRENT_TIMESTAMP) - julianday(paused_at)) * 86400 AS INTEGER) ELSE 0 END, paused_at = NULL WHERE id = ? AND user_id = ? AND ended_at IS NULL AND status = "paused"');
-        $stmt->execute([$entryId, $userId]);
+        $column = $isBot ? 'technical_account_id' : 'user_id';
+        $stmt = $pdo->prepare('UPDATE erp_operation_time_entries SET status = "running", pause_seconds = pause_seconds + CASE WHEN paused_at IS NOT NULL THEN CAST((julianday(CURRENT_TIMESTAMP) - julianday(paused_at)) * 86400 AS INTEGER) ELSE 0 END, paused_at = NULL WHERE id = ? AND ' . $column . ' = ? AND ended_at IS NULL AND status = "paused"');
+        $stmt->execute([$entryId, $actorId]);
         if ($stmt->rowCount() === 0) {
             return false;
         }
@@ -303,7 +336,7 @@ if (!function_exists('shopfloor_resume_operation')) {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = trim((string) ($_POST['action'] ?? ''));
-    $pendingAnnouncementForAck = fetch_pending_shopfloor_announcement_ack($pdo, $userId, $sessionLoginAt);
+    $pendingAnnouncementForAck = $isBot ? null : fetch_pending_shopfloor_announcement_ack($pdo, $userId, $sessionLoginAt);
 
     if ($action === 'acknowledge_announcement') {
         $announcementId = (int) ($_POST['announcement_id'] ?? 0);
@@ -347,57 +380,219 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    if ($action === 'start_of_operation') {
-        $poOperationId = (int) ($_POST['po_operation_id'] ?? 0);
-        if (!gt_erp_user_can($pdo, $user ?: [], 'erp.shopfloor.execute')) { $flashError = 'Sem permissão para executar operações no Shopfloor.'; }
-        $operationStmt=$pdo->prepare('SELECT opo.*,te.id open_entry FROM erp_production_order_operations opo LEFT JOIN erp_operation_time_entries te ON te.production_order_operation_id=opo.id AND te.ended_at IS NULL WHERE opo.id=?');$operationStmt->execute([$poOperationId]);$operation=$operationStmt->fetch(PDO::FETCH_ASSOC);
-        $canRunAtSelectedWorkCenter = $operation && shopfloor_operation_can_run_at_work_center($operation, $selectedWorkCenterId, $selectedWorkCenterMachineId);
-        $allowed=json_decode((string)($operation['allowed_machine_ids_json']??'[]'),true)?:[];
-        $allowedMachineIds = array_values(array_map('intval', $allowed));
-        $machineId=(int)($_POST['machine_id']??0);
-        if (!$machineId) {
-            $primaryMachineId = (int) ($operation['primary_machine_id'] ?? 0);
-            $machineId = $selectedWorkCenterMachineId > 0 && in_array($selectedWorkCenterMachineId, $allowedMachineIds, true)
-                ? $selectedWorkCenterMachineId
-                : (in_array($primaryMachineId, $allowedMachineIds, true) ? $primaryMachineId : (int) ($allowedMachineIds[0] ?? 0));
+    $productionChanged = false;
+    $productionTransaction = false;
+    try {
+        if (in_array($action, ['start_of_operation', 'stop_of_operation', 'pause_operation', 'resume_operation'], true)) {
+            $pdo->exec('BEGIN IMMEDIATE');
+            $productionTransaction = true;
         }
-        $machineRequired = (int) ($operation['machine_required'] ?? 1) === 1;
-        $labourTimeOnly = !$machineRequired || (int) ($operation['labour_time_only'] ?? 0) === 1;
-        if ($labourTimeOnly) { $machineId = 0; }
-        $blockedStmt=$pdo->prepare('SELECT COUNT(*) FROM erp_routing_step_dependencies d JOIN erp_production_order_operations predecessor ON predecessor.routing_step_id=d.predecessor_step_id WHERE d.routing_step_id=? AND predecessor.production_order_id=? AND predecessor.status<>"Concluída"');$blockedStmt->execute([(int)($operation['routing_step_id']??0),(int)($operation['production_order_id']??0)]);
-        $pendingDocsStmt = $pdo->prepare('SELECT COUNT(*) FROM erp_production_order_documents d JOIN erp_production_order_operations opo ON opo.production_order_id = d.production_order_id WHERE opo.id = ? AND d.is_required = 1 AND NOT EXISTS (SELECT 1 FROM erp_production_order_document_acknowledgements a WHERE a.document_id = d.id AND a.user_id = ?)');
-        $pendingDocsStmt->execute([$poOperationId, $userId]);
-        $openOpStmt = $pdo->prepare('SELECT id FROM erp_operation_time_entries WHERE user_id = ? AND ended_at IS NULL LIMIT 1');
-        $openOpStmt->execute([$userId]);
-        $previousQuantityStmt = $pdo->prepare('SELECT previous.id, previous.sequence_no, COALESCE(previous.requires_good_quantity,predecessor_operation.requires_good_quantity) requires_good_quantity, COALESCE(SUM(COALESCE(te.quantity_good, 0) + COALESCE(te.quantity_rejected, 0)), 0) AS registered_quantity FROM erp_production_order_operations previous JOIN erp_operations predecessor_operation ON predecessor_operation.id = previous.operation_id LEFT JOIN erp_operation_time_entries te ON te.production_order_operation_id = previous.id WHERE previous.production_order_id = ? AND previous.sequence_no < ? GROUP BY previous.id ORDER BY previous.sequence_no DESC, previous.id DESC LIMIT 1');
-        $previousQuantityStmt->execute([(int) ($operation['production_order_id'] ?? 0), (int) ($operation['sequence_no'] ?? 0)]);
-        $previousOperation = $previousQuantityStmt->fetch(PDO::FETCH_ASSOC) ?: null;
-        if ($flashError) {
-        } elseif (!$operation) {
-            $flashError = 'Etapa da OF inválida.';
-        } elseif (!$hasOpenClockEntryToday) {
-            $flashError = 'Não pode iniciar produção sem registar primeiro o ponto de entrada na empresa.';
-            $showClockEntryRequiredModal = true;
-        } elseif ($selectedWorkCenterId <= 0) {
-            $flashError = 'Selecione primeiro o centro de trabalho deste dispositivo.';
-        } elseif (!$canRunAtSelectedWorkCenter) {
-            $flashError = 'Esta operação só pode ser acompanhada neste centro de trabalho; não pode ser arrancada aqui.';
-        } elseif ($machineRequired && $machineId <= 0) {
-            $flashError = 'Esta operação precisa de uma máquina para ser iniciada.';
-        } elseif ($machineId && !in_array($machineId,array_map('intval',$allowed),true)) {
-            $flashError = 'A máquina selecionada não está autorizada para esta operação.';
-        } elseif ((int)$blockedStmt->fetchColumn()>0 && empty($operation['parallel_allowed'])) {
-            $flashError = 'Conclua primeiro as operações precedentes obrigatórias.';
-        } elseif ((int) $pendingDocsStmt->fetchColumn() > 0) {
-            $flashError = 'Tem de visualizar e confirmar todos os documentos obrigatórios da OF antes de iniciar.';
-        } elseif ((int) ($openOpStmt->fetchColumn() ?: 0) > 0) {
-            $flashError = 'Já existe uma operação em curso.';
-        } else {
-            $pdo->prepare('INSERT INTO erp_operation_time_entries(production_order_operation_id, user_id, selected_machine_id) VALUES (?, ?, ?)')->execute([$poOperationId, $userId,$machineId?:null]);
-            $entry=(int)$pdo->lastInsertId();$pdo->prepare('INSERT OR IGNORE INTO erp_operation_execution_operators(time_entry_id,user_id) VALUES (?,?)')->execute([$entry,$userId]);
-            $pdo->prepare('UPDATE erp_production_order_operations SET status = "Em curso" WHERE id = ?')->execute([$poOperationId]);
-            $flashSuccess = 'Operação iniciada.';
+        if ($isBot) {
+            if ($action === 'start_of_operation') {
+                $condition = ' WHERE opo.id=?';
+                $params = [(int) ($_POST['po_operation_id'] ?? 0)];
+            } else {
+                $condition = ' JOIN erp_operation_time_entries te ON te.production_order_operation_id=opo.id
+                    WHERE te.technical_account_id=? AND te.id=? AND te.execution_work_center_id=? AND te.ended_at IS NULL';
+                $params = [$actorId, (int) ($_POST['entry_id'] ?? 0), $selectedWorkCenterId];
+            }
+            $target = $pdo->prepare(ShopfloorBot::operationQuery() . $condition);
+            $target->execute($params);
+            $botOperation = $target->fetch(PDO::FETCH_ASSOC);
+            if (!ShopfloorBot::sessionAccount($pdo) || !$botOperation
+                || !ShopfloorBot::permits($botOperation, ShopfloorBot::operations($pdo))) {
+                $pdo->exec('ROLLBACK');
+                http_response_code(403);
+                exit('Operação indisponível para a conta técnica.');
+            }
         }
+
+        if ($action === 'start_of_operation') {
+            $poOperationId = (int) ($_POST['po_operation_id'] ?? 0);
+            if (!$isBot && !gt_erp_user_can($pdo, $user ?: [], 'erp.shopfloor.execute')) { $flashError = 'Sem permissão para executar operações no Shopfloor.'; }
+            $operationStmt = $pdo->prepare('SELECT opo.*,
+                EXISTS(SELECT 1 FROM erp_operation_time_entries te
+                       WHERE te.production_order_operation_id=opo.id AND te.ended_at IS NULL) open_entry,
+                EXISTS(SELECT 1 FROM erp_operation_time_entries te
+                       WHERE te.production_order_operation_id=opo.id AND te.ended_at IS NULL
+                         AND te.technical_account_id IS NOT NULL) open_technical_entry
+                FROM erp_production_order_operations opo WHERE opo.id=?');
+            $operationStmt->execute([$poOperationId]);
+            $operation = $operationStmt->fetch(PDO::FETCH_ASSOC);
+            $canRunAtSelectedWorkCenter = $operation && shopfloor_operation_can_run_at_work_center($operation, $selectedWorkCenterId, $selectedWorkCenterMachineId);
+            $allowed=json_decode((string)($operation['allowed_machine_ids_json']??'[]'),true)?:[];
+            $allowedMachineIds = array_values(array_map('intval', $allowed));
+            $machineId=(int)($_POST['machine_id']??0);
+            if (!$machineId) {
+                $primaryMachineId = (int) ($operation['primary_machine_id'] ?? 0);
+                $machineId = $selectedWorkCenterMachineId > 0 && in_array($selectedWorkCenterMachineId, $allowedMachineIds, true)
+                    ? $selectedWorkCenterMachineId
+                    : (in_array($primaryMachineId, $allowedMachineIds, true) ? $primaryMachineId : (int) ($allowedMachineIds[0] ?? 0));
+            }
+            $machineRequired = (int) ($operation['machine_required'] ?? 1) === 1;
+            $labourTimeOnly = !$machineRequired || (int) ($operation['labour_time_only'] ?? 0) === 1;
+            if ($labourTimeOnly) { $machineId = 0; }
+            $blockedStmt=$pdo->prepare('SELECT COUNT(*) FROM erp_routing_step_dependencies d JOIN erp_production_order_operations predecessor ON predecessor.routing_step_id=d.predecessor_step_id WHERE d.routing_step_id=? AND predecessor.production_order_id=? AND predecessor.status<>"Concluída"');$blockedStmt->execute([(int)($operation['routing_step_id']??0),(int)($operation['production_order_id']??0)]);
+            $pendingDocsStmt = $pdo->prepare('SELECT COUNT(*) FROM erp_production_order_documents d JOIN erp_production_order_operations opo ON opo.production_order_id = d.production_order_id WHERE opo.id = ? AND d.is_required = 1 AND NOT EXISTS (SELECT 1 FROM erp_production_order_document_acknowledgements a WHERE a.document_id = d.id AND a.user_id = ?)');
+            $pendingDocsStmt->execute([$poOperationId, $userId]);
+            $openOpStmt = $pdo->prepare('SELECT id FROM erp_operation_time_entries WHERE ' . $actorColumn . ' = ? AND ended_at IS NULL LIMIT 1');
+            $openOpStmt->execute([$actorId]);
+            $previousQuantityStmt = $pdo->prepare('SELECT previous.id, previous.sequence_no, COALESCE(previous.requires_good_quantity,predecessor_operation.requires_good_quantity) requires_good_quantity, COALESCE(SUM(COALESCE(te.quantity_good, 0) + COALESCE(te.quantity_rejected, 0)), 0) AS registered_quantity FROM erp_production_order_operations previous JOIN erp_operations predecessor_operation ON predecessor_operation.id = previous.operation_id LEFT JOIN erp_operation_time_entries te ON te.production_order_operation_id = previous.id WHERE previous.production_order_id = ? AND previous.sequence_no < ? GROUP BY previous.id ORDER BY previous.sequence_no DESC, previous.id DESC LIMIT 1');
+            $previousQuantityStmt->execute([(int) ($operation['production_order_id'] ?? 0), (int) ($operation['sequence_no'] ?? 0)]);
+            $previousOperation = $previousQuantityStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            if ($flashError) {
+            } elseif (!$operation) {
+                $flashError = 'Etapa da OF inválida.';
+            } elseif (($isBot && (!empty($operation['open_entry']) || $operation['status'] === 'Concluída'))
+                || !empty($operation['open_technical_entry'])) {
+                $flashError = 'A operação já está em curso ou concluída.';
+            } elseif (!$isBot && !$hasOpenClockEntryToday) {
+                $flashError = 'Não pode iniciar produção sem registar primeiro o ponto de entrada na empresa.';
+                $showClockEntryRequiredModal = true;
+            } elseif ($selectedWorkCenterId <= 0) {
+                $flashError = 'Selecione primeiro o centro de trabalho deste dispositivo.';
+            } elseif (!$canRunAtSelectedWorkCenter) {
+                $flashError = 'Esta operação só pode ser acompanhada neste centro de trabalho; não pode ser arrancada aqui.';
+            } elseif ($machineRequired && $machineId <= 0) {
+                $flashError = 'Esta operação precisa de uma máquina para ser iniciada.';
+            } elseif ($machineId && !in_array($machineId,array_map('intval',$allowed),true)) {
+                $flashError = 'A máquina selecionada não está autorizada para esta operação.';
+            } elseif ((int)$blockedStmt->fetchColumn()>0 && empty($operation['parallel_allowed'])) {
+                $flashError = 'Conclua primeiro as operações precedentes obrigatórias.';
+            } elseif ((int) $pendingDocsStmt->fetchColumn() > 0) {
+                $flashError = 'Tem de visualizar e confirmar todos os documentos obrigatórios da OF antes de iniciar.';
+            } elseif ((int) ($openOpStmt->fetchColumn() ?: 0) > 0) {
+                $flashError = 'Já existe uma operação em curso.';
+            } else {
+                $insert = $pdo->prepare('INSERT INTO erp_operation_time_entries
+                    (production_order_operation_id, user_id, selected_machine_id, technical_account_id, execution_work_center_id)
+                    SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
+                        SELECT 1 FROM erp_operation_time_entries
+                        WHERE production_order_operation_id=? AND technical_account_id IS NOT NULL AND ended_at IS NULL
+                    )');
+                $insert->execute([$poOperationId, $userId, $machineId ?: null, $isBot ? $actorId : null, $isBot ? $selectedWorkCenterId : null, $poOperationId]);
+                if ($insert->rowCount() > 0) {
+                    $entryId = (int) $pdo->lastInsertId();
+                    if (!$isBot) {
+                        $pdo->prepare('INSERT OR IGNORE INTO erp_operation_execution_operators(time_entry_id,user_id) VALUES (?,?)')->execute([$entryId, $userId]);
+                    }
+                    $productionChanged = true;
+                    $pdo->prepare('UPDATE erp_production_order_operations SET status = "Em curso" WHERE id = ?')->execute([$poOperationId]);
+                    $flashSuccess = 'Operação iniciada.';
+                } else {
+                    $flashError = 'A operação já está em curso.';
+                }
+            }
+        }
+
+        if ($action === 'stop_of_operation') {
+            $entryId = (int) ($_POST['entry_id'] ?? 0);
+            $good = (float) ($_POST['quantity_good'] ?? 0);
+            $reject = (float) ($_POST['quantity_rejected'] ?? 0);
+            $stmt = $pdo->prepare('UPDATE erp_operation_time_entries SET ended_at = CURRENT_TIMESTAMP, pause_seconds = pause_seconds + CASE WHEN status = "paused" AND paused_at IS NOT NULL THEN CAST((julianday(CURRENT_TIMESTAMP) - julianday(paused_at)) * 86400 AS INTEGER) ELSE 0 END, paused_at = NULL, status = "completed", quantity_good = ?, quantity_rejected = ?, notes = ? WHERE id = ? AND ' . $actorColumn . ' = ? AND ended_at IS NULL');
+            $qualityResult = $isBot ? '' : trim((string) ($_POST['quality_result'] ?? ''));
+            $infoStmt = $pdo->prepare('SELECT opo.*,o.requires_quality,COALESCE(opo.requires_good_quantity,o.requires_good_quantity) requires_good_quantity
+                FROM erp_operation_time_entries te JOIN erp_production_order_operations opo ON opo.id=te.production_order_operation_id
+                JOIN erp_operations o ON o.id=opo.operation_id WHERE te.id=? AND te.' . $actorColumn . '=? AND te.ended_at IS NULL');
+            $infoStmt->execute([$entryId, $actorId]);
+            $entryInfo = $infoStmt->fetch(PDO::FETCH_ASSOC);
+            $reason = trim((string) ($_POST['waste_reason'] ?? ''));
+            if ($entryInfo && (int) $entryInfo['requires_good_quantity'] !== 1) {
+                $good = $reject = 0.0;
+                $reason = '';
+            }
+            $endChecklistRequired = !$isBot && $entryInfo && $operationChecklistService->isRequired($entryInfo, $userId, 'end');
+            $missingOperationConsumption = false;
+            if ($entryInfo) {
+                $completionConsumptionStmt = $pdo->prepare('SELECT po.planned_quantity, COALESCE((SELECT SUM(quantity_good) FROM erp_operation_time_entries previous_entry WHERE previous_entry.production_order_operation_id=opo.id AND previous_entry.id<>?),0) completed_quantity, (SELECT COUNT(DISTINCT required.material_id) FROM (SELECT material_id FROM erp_production_order_material_reservations WHERE production_order_operation_id=opo.id UNION SELECT material_id FROM erp_routing_step_materials WHERE routing_step_id=opo.routing_step_id) required) required_materials, (SELECT COUNT(DISTINCT pc.raw_material_id) FROM erp_production_consumptions pc WHERE pc.production_order_operation_id=opo.id AND pc.quantity>0 AND pc.raw_material_id IN (SELECT material_id FROM erp_production_order_material_reservations WHERE production_order_operation_id=opo.id UNION SELECT material_id FROM erp_routing_step_materials WHERE routing_step_id=opo.routing_step_id)) consumed_materials FROM erp_production_order_operations opo JOIN erp_production_orders po ON po.id=opo.production_order_id WHERE opo.id=?');
+                $completionConsumptionStmt->execute([$entryId, (int) $entryInfo['id']]);
+                $completionConsumption = $completionConsumptionStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+                $reachesPlannedQuantity = (float) ($completionConsumption['planned_quantity'] ?? 0) > 0 && ((float) ($completionConsumption['completed_quantity'] ?? 0) + $good) >= (float) $completionConsumption['planned_quantity'];
+                $missingOperationConsumption = $reachesPlannedQuantity && (int) ($completionConsumption['required_materials'] ?? 0) > (int) ($completionConsumption['consumed_materials'] ?? 0);
+            }
+            if ($isBot && (!is_finite($good) || !is_finite($reject) || $good < 0 || $reject < 0)) {
+                $flashError = 'Indique quantidades válidas.';
+            }
+            if ($endChecklistRequired) {
+                try {
+                    $operationChecklistService->validateAndEncode((int) $entryInfo['checklist_template_id'], (array) ($_POST['checklist'] ?? []));
+                } catch (InvalidArgumentException $exception) {
+                    $flashError = $exception->getMessage();
+                }
+            }
+            if ($flashError) {
+                // Earlier validation has already supplied the reason.
+            } elseif ($entryInfo && (int) $entryInfo['requires_good_quantity'] === 1 && $reject > 0 && $reason === '') {
+                $flashError = 'Indique o Motivo NOK.';
+            } elseif ($entryInfo && ($good > 0 || $reject > 0)
+                && ((int) $entryInfo['requires_quality'] || trim((string) $entryInfo['quality_points']) !== '')
+                && !in_array($qualityResult, ['pass', 'fail', 'na'], true)) {
+                $flashError = 'Execute e registe o controlo de qualidade obrigatório.';
+            } else {
+                $stmt->execute([$good, $reject, trim((string) ($_POST['notes'] ?? '')) ?: null, $entryId, $actorId]);
+                $productionChanged = $stmt->rowCount() > 0;
+                if ($productionChanged) {
+                    $pdo->prepare('UPDATE erp_operation_stoppages SET ended_at = CURRENT_TIMESTAMP WHERE time_entry_id = ? AND ended_at IS NULL')->execute([$entryId]);
+                    if ($endChecklistRequired) {
+                        $operationChecklistService->save($entryInfo, $userId, 'end', (array) ($_POST['checklist'] ?? []), $entryId);
+                    }
+                    if ($reject > 0) {
+                        $pdo->prepare('INSERT INTO erp_operation_waste(time_entry_id,quantity,reason,created_by) VALUES (?,?,?,?)')->execute([$entryId, $reject, $reason, $userId]);
+                    }
+                    if ($qualityResult !== '') {
+                        $pdo->prepare('INSERT INTO erp_operation_quality_checks(production_order_operation_id,checkpoint,result,checked_by) VALUES (?,?,?,?)')
+                            ->execute([(int) $entryInfo['id'], trim((string) $entryInfo['quality_points']) ?: 'Controlo obrigatório', $qualityResult, $userId]);
+                    }
+                    $pdo->prepare('UPDATE erp_production_order_operations SET status="Concluída" WHERE id=(SELECT production_order_operation_id FROM erp_operation_time_entries WHERE id=?)')->execute([$entryId]);
+                }
+                $flashSuccess = $productionChanged ? 'Operação concluída e tempos registados na OF.' : 'Operação inválida.';
+            }
+        }
+
+        if (in_array($action,['pause_operation','resume_operation'],true)) {
+            $entryId = (int) ($_POST['entry_id'] ?? 0);
+            if ($action === 'pause_operation') {
+                $paused = shopfloor_pause_active_operation($pdo, $userId, $isBot ? 'Paragem manual de máquina' : 'Paragem manual aprovada pelo colaborador', $isBot ? $actorId : 0);
+                $productionChanged = $paused;
+                $flashSuccess = $paused ? 'Operação pausada.' : 'Não existe uma operação em produção para pausar.';
+            } elseif (!$isBot && !$hasOpenClockEntryToday) {
+                $flashError = 'Não pode retomar produção sem registar primeiro o ponto de entrada na empresa.';
+                $showClockEntryRequiredModal = true;
+            } else {
+                $resumed = shopfloor_resume_operation($pdo, $entryId, $actorId, $isBot);
+                $productionChanged = $resumed;
+                $flashSuccess = $resumed ? 'Operação retomada.' : 'Não foi possível retomar a operação.';
+            }
+        }
+
+        if ($isBot) {
+            if ($productionChanged) {
+                ShopfloorBot::audit($pdo, 'shopfloor.production.' . $action, [
+                    'work_center_id' => $selectedWorkCenterId,
+                    'operation_id' => (int) $botOperation['operation_id'],
+                    'production_order_operation_id' => (int) $botOperation['id'],
+                    'production_order_id' => (int) $botOperation['production_order_id'],
+                    'time_entry_id' => $entryId,
+                ]);
+                ProductionOrderStatusService::syncOrder($pdo, (int) $botOperation['production_order_id']);
+            }
+        }
+        if ($productionTransaction) {
+            $pdo->exec('COMMIT');
+        }
+    } catch (Throwable $exception) {
+        if ($productionTransaction) {
+            $pdo->exec('ROLLBACK');
+        }
+        if (!$exception instanceof PDOException || !in_array(((int) ($exception->errorInfo[1] ?? $exception->getCode())) & 255, [5, 6], true)) {
+            throw $exception;
+        }
+        $flashSuccess = null;
+        $flashError = 'Base de dados ocupada. A operação não foi alterada. Tente novamente.';
+    }
+    if ($isBot) {
+        $_SESSION['shopfloor_bot_feedback'] = [$flashError ?? $flashSuccess, $flashError !== null];
+        redirect('shopfloor.php?of_id=' . (int) ($botOperation['production_order_id'] ?? 0));
     }
 
     if ($action === 'validate_operation_checklist') {
@@ -415,25 +610,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $flashError = $exception->getMessage();
             }
         }
-    }
-
-    if ($action === 'stop_of_operation') {
-        $entryId = (int) ($_POST['entry_id'] ?? 0);
-        $good = (float) ($_POST['quantity_good'] ?? 0);
-        $reject = (float) ($_POST['quantity_rejected'] ?? 0);
-        $stmt = $pdo->prepare('UPDATE erp_operation_time_entries SET ended_at = CURRENT_TIMESTAMP, pause_seconds = pause_seconds + CASE WHEN status = "paused" AND paused_at IS NOT NULL THEN CAST((julianday(CURRENT_TIMESTAMP) - julianday(paused_at)) * 86400 AS INTEGER) ELSE 0 END, paused_at = NULL, status = "completed", quantity_good = ?, quantity_rejected = ?, notes = ? WHERE id = ? AND user_id = ? AND ended_at IS NULL');
-        $qualityResult=trim((string)($_POST['quality_result']??''));$entryInfo=$pdo->prepare('SELECT opo.*,o.requires_quality,COALESCE(opo.requires_good_quantity,o.requires_good_quantity) requires_good_quantity FROM erp_operation_time_entries te JOIN erp_production_order_operations opo ON opo.id=te.production_order_operation_id JOIN erp_operations o ON o.id=opo.operation_id WHERE te.id=? AND te.user_id=? AND te.ended_at IS NULL');$entryInfo->execute([$entryId,$userId]);$entryInfo=$entryInfo->fetch(PDO::FETCH_ASSOC);$reason=trim((string)($_POST['waste_reason']??''));if($entryInfo&&(int)$entryInfo['requires_good_quantity']!==1){$good=0.0;$reject=0.0;$reason='';}
-        $endChecklistRequired=$entryInfo?$operationChecklistService->isRequired($entryInfo,$userId,'end'):false;
-        $missingOperationConsumption = false;
-        if ($entryInfo) {
-            $completionConsumptionStmt = $pdo->prepare('SELECT po.planned_quantity, COALESCE((SELECT SUM(quantity_good) FROM erp_operation_time_entries previous_entry WHERE previous_entry.production_order_operation_id=opo.id AND previous_entry.id<>?),0) completed_quantity, (SELECT COUNT(DISTINCT required.material_id) FROM (SELECT material_id FROM erp_production_order_material_reservations WHERE production_order_operation_id=opo.id UNION SELECT material_id FROM erp_routing_step_materials WHERE routing_step_id=opo.routing_step_id) required) required_materials, (SELECT COUNT(DISTINCT pc.raw_material_id) FROM erp_production_consumptions pc WHERE pc.production_order_operation_id=opo.id AND pc.quantity>0 AND pc.raw_material_id IN (SELECT material_id FROM erp_production_order_material_reservations WHERE production_order_operation_id=opo.id UNION SELECT material_id FROM erp_routing_step_materials WHERE routing_step_id=opo.routing_step_id)) consumed_materials FROM erp_production_order_operations opo JOIN erp_production_orders po ON po.id=opo.production_order_id WHERE opo.id=?');
-            $completionConsumptionStmt->execute([$entryId, (int) $entryInfo['id']]);
-            $completionConsumption = $completionConsumptionStmt->fetch(PDO::FETCH_ASSOC) ?: [];
-            $reachesPlannedQuantity = (float) ($completionConsumption['planned_quantity'] ?? 0) > 0 && ((float) ($completionConsumption['completed_quantity'] ?? 0) + $good) >= (float) $completionConsumption['planned_quantity'];
-            $missingOperationConsumption = $reachesPlannedQuantity && (int) ($completionConsumption['required_materials'] ?? 0) > (int) ($completionConsumption['consumed_materials'] ?? 0);
-        }
-        if($endChecklistRequired){try{$operationChecklistService->validateAndEncode((int)$entryInfo['checklist_template_id'],(array)($_POST['checklist']??[]));}catch(InvalidArgumentException$exception){$flashError=$exception->getMessage();}}
-        if($flashError){}elseif($entryInfo&&(int)$entryInfo['requires_good_quantity']===1&&$reject>0&&$reason===''){$flashError='Indique o Motivo NOK.';}elseif($entryInfo&&($good>0||$reject>0)&&((int)$entryInfo['requires_quality']||trim((string)$entryInfo['quality_points'])!=='')&&!in_array($qualityResult,['pass','fail','na'],true)){$flashError='Execute e registe o controlo de qualidade obrigatório.';}else{$stmt->execute([$good, $reject, trim((string)($_POST['notes'] ?? '')) ?: null, $entryId, $userId]);if($stmt->rowCount()>0){$pdo->prepare('UPDATE erp_operation_stoppages SET ended_at = CURRENT_TIMESTAMP WHERE time_entry_id = ? AND ended_at IS NULL')->execute([$entryId]);if($endChecklistRequired)$operationChecklistService->save($entryInfo,$userId,'end',(array)($_POST['checklist']??[]),$entryId);if($reject>0)$pdo->prepare('INSERT INTO erp_operation_waste(time_entry_id,quantity,reason,created_by) VALUES (?,?,?,?)')->execute([$entryId,$reject,$reason,$userId]);if($qualityResult!=='')$pdo->prepare('INSERT INTO erp_operation_quality_checks(production_order_operation_id,checkpoint,result,checked_by) VALUES (?,?,?,?)')->execute([(int)$entryInfo['id'],trim((string)$entryInfo['quality_points'])?:'Controlo obrigatório',$qualityResult,$userId]);$pdo->prepare('UPDATE erp_production_order_operations SET status="Concluída" WHERE id=(SELECT production_order_operation_id FROM erp_operation_time_entries WHERE id=?)')->execute([$entryId]);}$flashSuccess=$stmt->rowCount()>0?'Operação concluída e tempos registados na OF.':'Operação inválida.';}
     }
 
     if ($action === 'start_unit_consumption') {
@@ -493,92 +669,102 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    if (in_array($action,['pause_operation','resume_operation'],true)) {
-        $entryId = (int) ($_POST['entry_id'] ?? 0);
-        if ($action === 'pause_operation') {
-            $paused = shopfloor_pause_active_operation($pdo, $userId, 'Paragem manual aprovada pelo colaborador');
-            $flashSuccess = $paused ? 'Operação pausada.' : 'Não existe uma operação em produção para pausar.';
-        } elseif (!$hasOpenClockEntryToday) {
-            $flashError = 'Não pode retomar produção sem registar primeiro o ponto de entrada na empresa.';
-            $showClockEntryRequiredModal = true;
-        } else {
-            $resumed = shopfloor_resume_operation($pdo, $entryId, $userId);
-            $flashSuccess = $resumed ? 'Operação retomada.' : 'Não foi possível retomar a operação.';
-        }
-    }
+    if (in_array($action, ['clock_entry', 'start_break', 'stop_break'], true)) {
+        $breakTransactionOpen = false;
+        try {
+            // Reserve the writer before reading so concurrent requests cannot
+            // both see the same open break or upgrade a stale WAL snapshot.
+            $pdo->exec('BEGIN IMMEDIATE');
+            $breakTransactionOpen = true;
+            $latestClockEntryTodayStmt->execute([$userId, $todayLocalDate]);
+            $hasOpenClockEntryToday = $latestClockEntryTodayStmt->fetchColumn() === 'entrada';
+            $latestClockEntryTodayStmt->closeCursor();
 
-    if ($action === 'clock_entry') {
-        $entryType = trim((string) ($_POST['entry_type'] ?? ''));
-        $note = trim((string) ($_POST['note'] ?? ''));
+            if ($action === 'clock_entry') {
+                $entryType = trim((string) ($_POST['entry_type'] ?? ''));
+                $note = trim((string) ($_POST['note'] ?? ''));
 
-        if (!in_array($entryType, ['entrada', 'saida'], true)) {
-            $flashError = 'Tipo de registo de ponto inválido.';
-        } else {
-            $occurredAt = date('Y-m-d H:i:s');
-            $stmt = $pdo->prepare('INSERT INTO shopfloor_time_entries(user_id, entry_type, note, occurred_at) VALUES (?, ?, ?, ?)');
-            $stmt->execute([$userId, $entryType, $note !== '' ? $note : null, $occurredAt]);
-            if ($entryType === 'saida' && (int) ($_POST['stop_machine'] ?? 0) === 1) {
-                shopfloor_pause_active_operation($pdo, $userId, 'Ponto de saída aprovado pelo colaborador');
+                if (!in_array($entryType, ['entrada', 'saida'], true)) {
+                    $flashError = 'Tipo de registo de ponto inválido.';
+                } else {
+                    $occurredAt = date('Y-m-d H:i:s');
+                    $stmt = $pdo->prepare('INSERT INTO shopfloor_time_entries(user_id, entry_type, note, occurred_at) VALUES (?, ?, ?, ?)');
+                    $stmt->execute([$userId, $entryType, $note !== '' ? $note : null, $occurredAt]);
+                    if ($entryType === 'saida' && (int) ($_POST['stop_machine'] ?? 0) === 1) {
+                        shopfloor_pause_active_operation($pdo, $userId, 'Ponto de saída aprovado pelo colaborador');
+                    }
+                    log_app_event($pdo, $userId, 'shopfloor.clock.' . $entryType, 'Registo de ponto no Shopfloor.', ['entry_type' => $entryType]);
+                    $flashSuccess = $entryType === 'entrada' ? 'Ponto de entrada registado com sucesso.' : 'Ponto de saída registado com sucesso.';
+                }
+            } elseif ($action === 'start_break') {
+                $breakReasonId = (int) ($_POST['break_reason_id'] ?? 0);
+                $reasonStmt = $pdo->prepare('SELECT id, code, label, break_type, requires_comment FROM shopfloor_break_reasons WHERE id = ? AND is_active = 1 LIMIT 1');
+                $reasonStmt->execute([$breakReasonId]);
+                $reason = $reasonStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+                $reasonStmt->closeCursor();
+
+                $openBreakStmt = $pdo->prepare('SELECT id FROM shopfloor_break_entries WHERE user_id = ? AND ended_at IS NULL LIMIT 1');
+                $openBreakStmt->execute([$userId]);
+                $openBreakId = (int) ($openBreakStmt->fetchColumn() ?: 0);
+                $openBreakStmt->closeCursor();
+
+                if (!$reason) {
+                    $flashError = 'Selecione um tipo de pausa/paragem válido.';
+                } elseif (!$hasOpenClockEntryToday) {
+                    $flashError = 'Não pode iniciar uma pausa/paragem sem registar primeiro o ponto de entrada.';
+                } elseif ($openBreakId > 0) {
+                    $flashError = 'Já existe uma pausa/paragem em curso.';
+                } else {
+                    $comment = trim((string) ($_POST['break_comment'] ?? ''));
+                    $insertBreakStmt = $pdo->prepare('INSERT INTO shopfloor_break_entries(user_id, break_reason_id, break_type, comment) VALUES (?, ?, ?, ?)');
+                    $insertBreakStmt->execute([
+                        $userId,
+                        (int) $reason['id'],
+                        (string) ($reason['break_type'] ?? 'Pausa'),
+                        $comment !== '' ? $comment : null,
+                    ]);
+                    if ((int) ($_POST['stop_machine'] ?? 0) === 1) {
+                        shopfloor_pause_active_operation($pdo, $userId, 'Pausa/paragem aprovada pelo colaborador');
+                    }
+                    $flashSuccess = ((string) ($reason['break_type'] ?? 'Pausa')) . ' iniciada: ' . (string) ($reason['code'] ?? '') . ' · ' . (string) ($reason['label'] ?? '');
+                }
+            } else {
+                $activeBreakToStopStmt = $pdo->prepare('SELECT b.id, r.requires_comment FROM shopfloor_break_entries b INNER JOIN shopfloor_break_reasons r ON r.id = b.break_reason_id WHERE b.user_id = ? AND b.ended_at IS NULL ORDER BY b.started_at DESC LIMIT 1');
+                $activeBreakToStopStmt->execute([$userId]);
+                $activeBreakToStop = $activeBreakToStopStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+                $activeBreakToStopStmt->closeCursor();
+                $stopComment = trim((string) ($_POST['break_comment'] ?? ''));
+
+                if (!$activeBreakToStop) {
+                    $flashError = 'Não existe pausa/paragem ativa para terminar.';
+                } elseif ((int) ($activeBreakToStop['requires_comment'] ?? 0) === 1 && $stopComment === '') {
+                    $flashError = 'Este tipo exige comentário obrigatório para terminar.';
+                } else {
+                    $stopBreakStmt = $pdo->prepare('UPDATE shopfloor_break_entries SET ended_at = CURRENT_TIMESTAMP, comment = COALESCE(NULLIF(TRIM(?), ""), comment) WHERE id = ?');
+                    $stopBreakStmt->execute([$stopComment, (int) $activeBreakToStop['id']]);
+                    $pausedEntryStmt = $pdo->prepare('SELECT id FROM erp_operation_time_entries WHERE user_id=? AND ended_at IS NULL AND status="paused" ORDER BY started_at DESC LIMIT 1');
+                    $pausedEntryStmt->execute([$userId]);
+                    $pausedEntryId = (int) ($pausedEntryStmt->fetchColumn() ?: 0);
+                    $pausedEntryStmt->closeCursor();
+                    $resumedAfterBreak = $hasOpenClockEntryToday && $pausedEntryId > 0 && shopfloor_resume_operation($pdo, $pausedEntryId, $userId);
+                    $flashSuccess = $resumedAfterBreak ? 'Pausa/paragem terminada e operação retomada automaticamente.' : 'Pausa/paragem terminada com sucesso.';
+                    if ($pausedEntryId > 0 && !$hasOpenClockEntryToday) {
+                        $flashError = 'Não pode retomar produção sem registar primeiro o ponto de entrada na empresa.';
+                        $showClockEntryRequiredModal = true;
+                    }
+                }
             }
-            log_app_event($pdo, $userId, 'shopfloor.clock.' . $entryType, 'Registo de ponto no Shopfloor.', ['entry_type' => $entryType]);
-            $flashSuccess = $entryType === 'entrada' ? 'Ponto de entrada registado com sucesso.' : 'Ponto de saída registado com sucesso.';
-        }
-    }
 
-    if ($action === 'start_break') {
-        $breakReasonId = (int) ($_POST['break_reason_id'] ?? 0);
-        $reasonStmt = $pdo->prepare('SELECT id, code, label, break_type, requires_comment FROM shopfloor_break_reasons WHERE id = ? AND is_active = 1 LIMIT 1');
-        $reasonStmt->execute([$breakReasonId]);
-        $reason = $reasonStmt->fetch(PDO::FETCH_ASSOC) ?: null;
-
-        $openBreakStmt = $pdo->prepare('SELECT id FROM shopfloor_break_entries WHERE user_id = ? AND ended_at IS NULL LIMIT 1');
-        $openBreakStmt->execute([$userId]);
-        $openBreakId = (int) ($openBreakStmt->fetchColumn() ?: 0);
-
-        if (!$reason) {
-            $flashError = 'Selecione um tipo de pausa/paragem válido.';
-        } elseif (!$hasOpenClockEntryToday) {
-            $flashError = 'Não pode iniciar uma pausa/paragem sem registar primeiro o ponto de entrada.';
-        } elseif ($openBreakId > 0) {
-            $flashError = 'Já existe uma pausa/paragem em curso.';
-        } else {
-            $comment = trim((string) ($_POST['break_comment'] ?? ''));
-            $insertBreakStmt = $pdo->prepare('INSERT INTO shopfloor_break_entries(user_id, break_reason_id, break_type, comment) VALUES (?, ?, ?, ?)');
-            $insertBreakStmt->execute([
-                $userId,
-                (int) $reason['id'],
-                (string) ($reason['break_type'] ?? 'Pausa'),
-                $comment !== '' ? $comment : null,
-            ]);
-            if ((int) ($_POST['stop_machine'] ?? 0) === 1) {
-                shopfloor_pause_active_operation($pdo, $userId, 'Pausa/paragem aprovada pelo colaborador');
+            $pdo->exec('COMMIT');
+        } catch (Throwable $exception) {
+            if ($breakTransactionOpen) {
+                $pdo->exec('ROLLBACK');
             }
-            $flashSuccess = ((string) ($reason['break_type'] ?? 'Pausa')) . ' iniciada: ' . (string) ($reason['code'] ?? '') . ' · ' . (string) ($reason['label'] ?? '');
-        }
-    }
-
-    if ($action === 'stop_break') {
-        $activeBreakToStopStmt = $pdo->prepare('SELECT b.id, r.requires_comment FROM shopfloor_break_entries b INNER JOIN shopfloor_break_reasons r ON r.id = b.break_reason_id WHERE b.user_id = ? AND b.ended_at IS NULL ORDER BY b.started_at DESC LIMIT 1');
-        $activeBreakToStopStmt->execute([$userId]);
-        $activeBreakToStop = $activeBreakToStopStmt->fetch(PDO::FETCH_ASSOC) ?: null;
-        $stopComment = trim((string) ($_POST['break_comment'] ?? ''));
-
-        if (!$activeBreakToStop) {
-            $flashError = 'Não existe pausa/paragem ativa para terminar.';
-        } elseif ((int) ($activeBreakToStop['requires_comment'] ?? 0) === 1 && $stopComment === '') {
-            $flashError = 'Este tipo exige comentário obrigatório para terminar.';
-        } else {
-            $stopBreakStmt = $pdo->prepare('UPDATE shopfloor_break_entries SET ended_at = CURRENT_TIMESTAMP, comment = COALESCE(NULLIF(TRIM(?), ""), comment) WHERE id = ?');
-            $stopBreakStmt->execute([$stopComment, (int) $activeBreakToStop['id']]);
-            $pausedEntryStmt = $pdo->prepare('SELECT id FROM erp_operation_time_entries WHERE user_id=? AND ended_at IS NULL AND status="paused" ORDER BY started_at DESC LIMIT 1');
-            $pausedEntryStmt->execute([$userId]);
-            $pausedEntryId = (int) ($pausedEntryStmt->fetchColumn() ?: 0);
-            $resumedAfterBreak = $hasOpenClockEntryToday && $pausedEntryId > 0 && shopfloor_resume_operation($pdo, $pausedEntryId, $userId);
-            $flashSuccess = $resumedAfterBreak ? 'Pausa/paragem terminada e operação retomada automaticamente.' : 'Pausa/paragem terminada com sucesso.';
-            if ($pausedEntryId > 0 && !$hasOpenClockEntryToday) {
-                $flashError = 'Não pode retomar produção sem registar primeiro o ponto de entrada na empresa.';
-                $showClockEntryRequiredModal = true;
+            if (!$exception instanceof PDOException || !in_array(((int) ($exception->errorInfo[1] ?? $exception->getCode())) & 255, [5, 6], true)) {
+                throw $exception;
             }
+            $flashSuccess = null;
+            $flashError = 'A base de dados está ocupada. O registo não foi alterado. Tente novamente.';
         }
     }
 
@@ -905,9 +1091,22 @@ $requestType,
     }
 }
 
+if ($isBot) {
+    $pendingAnnouncementAck = null;
+    if (isset($_SESSION['shopfloor_bot_feedback'])) {
+        list($message, $isError) = $_SESSION['shopfloor_bot_feedback'];
+        unset($_SESSION['shopfloor_bot_feedback']);
+        if ($isError) {
+            $flashError = $message;
+        } else {
+            $flashSuccess = $message;
+        }
+    }
+} else {
 $hourBankStmt = $pdo->prepare('SELECT balance_hours, updated_at FROM shopfloor_hour_banks WHERE user_id = ? LIMIT 1');
 $hourBankStmt->execute([$userId]);
 $hourBank = $hourBankStmt->fetch(PDO::FETCH_ASSOC);
+$hourBankStmt->closeCursor();
 if (!$hourBank) {
     $pdo->prepare('INSERT INTO shopfloor_hour_banks(user_id, balance_hours, notes) VALUES (?, 0, NULL)')->execute([$userId]);
     $hourBank = ['balance_hours' => 0, 'updated_at' => date('Y-m-d H:i:s')];
@@ -1192,6 +1391,7 @@ $formattedHourBank = sprintf('%s%02dh%02dm', $displayedHourBankMinutes < 0 ? '-'
 
 
 ProductionOrderStatusService::syncAll($pdo,$userId);
+}
 $ofSql = 'SELECT o.id, o.order_number, o.product_id, fp.id AS finished_product_id, o.planned_quantity, o.status, COALESCE(NULLIF(json_extract(pos.snapshot_json,"$._order.lot"),""),NULLIF(json_extract(ts.snapshot_json,"$._order.lot"),""),o.order_number) AS lot, c.name AS customer_name, TRIM(COALESCE(c.postal_code,"") || " " || COALESCE(c.city,"")) AS customer_locality, COALESCE(fp.code,p.code) AS product_code, COALESCE(fp.description,p.description) AS product_description FROM erp_production_orders o JOIN erp_products p ON p.id = o.product_id LEFT JOIN erp_finished_products fp ON fp.id=o.finished_product_id OR (o.finished_product_id IS NULL AND fp.code=p.code) LEFT JOIN erp_customers c ON c.id=o.customer_id LEFT JOIN erp_production_order_snapshots pos ON pos.production_order_id=o.id LEFT JOIN erp_technical_sheets ts ON ts.production_order_id=o.id WHERE o.status IN ("Por iniciar", "Em Produção", "Em Pausa", "Planeada", "Em curso")';
 $ofParams = [];
 if ($selectedWorkCenterId > 0) {
@@ -1210,13 +1410,13 @@ $selectedOfId = (int) ($_GET['of_id'] ?? ($productionOrders[0]['id'] ?? 0));
 $selectedOf = null;
 foreach ($productionOrders as $ofRow) { if ((int)$ofRow['id'] === $selectedOfId) { $selectedOf = $ofRow; break; } }
 $ofDocuments = $ofOperations = $ofConsumptionMaterials = [];
-$operationRequiredMaterials = $operationConsumptions = [];
+$operationRequiredMaterials = $operationConsumptions = $botExecutableOperations = [];
 $articleArtwork = null;
-if ($selectedOfId > 0) {
+if ($selectedOfId > 0 && (!$isBot || $selectedOf !== null)) {
     $docsStmt = $pdo->prepare('SELECT d.*, EXISTS(SELECT 1 FROM erp_production_order_document_acknowledgements a WHERE a.document_id=d.id AND a.user_id=?) AS acknowledged FROM erp_production_order_documents d WHERE d.production_order_id=? ORDER BY d.id');
     $docsStmt->execute([$userId, $selectedOfId]);
     $ofDocuments = $docsStmt->fetchAll(PDO::FETCH_ASSOC);
-    if ($selectedOf && (int) ($selectedOf['finished_product_id'] ?? 0) > 0) {
+    if (!$isBot && $selectedOf && (int) ($selectedOf['finished_product_id'] ?? 0) > 0) {
         $artworkStmt = $pdo->prepare('SELECT id, document_type, title, file_url FROM erp_product_documents WHERE entity_type="finished_product" AND entity_id=? AND status="Ativo" ORDER BY id');
         $artworkStmt->execute([(int) $selectedOf['finished_product_id']]);
         $articleArtwork = ArticleDocument::mainArtwork($artworkStmt->fetchAll(PDO::FETCH_ASSOC));
@@ -1224,20 +1424,34 @@ if ($selectedOfId > 0) {
         $consumptionMaterialsStmt->execute([(int) $selectedOf['finished_product_id']]);
         $ofConsumptionMaterials = $consumptionMaterialsStmt->fetchAll(PDO::FETCH_ASSOC);
     }
-    $opsSql = 'SELECT opo.*, COALESCE(opo.operation_code,op.code) code,COALESCE(opo.operation_name,op.name) name, op.standard_minutes, op.product_label_enabled, COALESCE(opo.requires_good_quantity,op.requires_good_quantity) requires_good_quantity, op.requires_waste, op.requires_waste_reason, COALESCE((SELECT SUM(COALESCE(te.quantity_good, 0)) FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id), 0) AS quantity_good, COALESCE((SELECT SUM(COALESCE(te.quantity_rejected, 0)) FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id), 0) AS quantity_rejected, (SELECT id FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id AND te.user_id=? AND te.ended_at IS NULL LIMIT 1) AS open_entry_id, (SELECT status FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id AND te.user_id=? AND te.ended_at IS NULL LIMIT 1) AS open_entry_status, (SELECT CAST(MAX(0, (julianday(CASE WHEN te.status="paused" THEN te.paused_at ELSE CURRENT_TIMESTAMP END)-julianday(te.started_at))*86400-te.pause_seconds) AS INTEGER) FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id AND te.user_id=? AND te.ended_at IS NULL LIMIT 1) AS open_elapsed_seconds, (SELECT COALESCE(SUM((julianday(CASE WHEN te.ended_at IS NOT NULL THEN te.ended_at WHEN te.status="paused" THEN te.paused_at ELSE CURRENT_TIMESTAMP END)-julianday(te.started_at))*1440)-SUM(te.pause_seconds)/60,0) FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id) actual_minutes, EXISTS(SELECT 1 FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id AND te.ended_at IS NULL AND te.status<>"paused") has_running_entry FROM erp_production_order_operations opo JOIN erp_operations op ON op.id=opo.operation_id WHERE opo.production_order_id=?';
-    $opsParams = [$userId, $userId, $userId, $selectedOfId];
+    $executionPostFilter = $isBot ? ' AND te.execution_work_center_id=?' : '';
+    $opsSql = 'SELECT opo.*, COALESCE(opo.operation_code,op.code) code,COALESCE(opo.operation_name,op.name) name, op.standard_minutes, op.product_label_enabled, COALESCE(opo.requires_good_quantity,op.requires_good_quantity) requires_good_quantity, op.requires_waste, op.requires_waste_reason, COALESCE((SELECT SUM(COALESCE(te.quantity_good, 0)) FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id), 0) AS quantity_good, COALESCE((SELECT SUM(COALESCE(te.quantity_rejected, 0)) FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id), 0) AS quantity_rejected, (SELECT id FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id AND te.' . $actorColumn . '=?' . $executionPostFilter . ' AND te.ended_at IS NULL LIMIT 1) AS open_entry_id, (SELECT status FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id AND te.' . $actorColumn . '=?' . $executionPostFilter . ' AND te.ended_at IS NULL LIMIT 1) AS open_entry_status, (SELECT CAST(MAX(0, (julianday(CASE WHEN te.status="paused" THEN te.paused_at ELSE CURRENT_TIMESTAMP END)-julianday(te.started_at))*86400-te.pause_seconds) AS INTEGER) FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id AND te.' . $actorColumn . '=?' . $executionPostFilter . ' AND te.ended_at IS NULL LIMIT 1) AS open_elapsed_seconds, (SELECT COALESCE(SUM((julianday(CASE WHEN te.ended_at IS NOT NULL THEN te.ended_at WHEN te.status="paused" THEN te.paused_at ELSE CURRENT_TIMESTAMP END)-julianday(te.started_at))*1440)-SUM(te.pause_seconds)/60,0) FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id) actual_minutes, EXISTS(SELECT 1 FROM erp_operation_time_entries te WHERE te.production_order_operation_id=opo.id AND te.ended_at IS NULL AND te.status<>"paused") has_running_entry FROM erp_production_order_operations opo JOIN erp_operations op ON op.id=opo.operation_id WHERE opo.production_order_id=?';
+    $opsParams = $isBot
+        ? [$actorId, $selectedWorkCenterId, $actorId, $selectedWorkCenterId, $actorId, $selectedWorkCenterId, $selectedOfId]
+        : [$userId, $userId, $userId, $selectedOfId];
     $opsSql .= ' ORDER BY opo.sequence_no, opo.id';
     $opsStmt = $pdo->prepare($opsSql);
     $opsStmt->execute($opsParams);
     $ofOperations = $opsStmt->fetchAll(PDO::FETCH_ASSOC);
-    $consumptionMaterialsStmt = $pdo->query('SELECT rm.id,rm.code,rm.description,rm.roll_controlled,rm.ink_type_id,u.code unit_code FROM erp_raw_materials rm LEFT JOIN erp_units u ON u.id=rm.primary_unit_id WHERE rm.status="Ativo" ORDER BY rm.code COLLATE NOCASE');
-    $ofConsumptionMaterials = $consumptionMaterialsStmt ? $consumptionMaterialsStmt->fetchAll(PDO::FETCH_ASSOC) : [];
-    $requiredMaterialsStmt = $pdo->prepare('SELECT required.production_order_operation_id,required.material_id,MAX(required.required_qty) required_qty,rm.code,rm.description,u.code unit_code FROM (SELECT r.production_order_operation_id,r.material_id,r.required_qty FROM erp_production_order_material_reservations r UNION ALL SELECT opo.id,sm.material_id,po.planned_quantity*sm.quantity_per_unit FROM erp_production_order_operations opo JOIN erp_production_orders po ON po.id=opo.production_order_id JOIN erp_routing_step_materials sm ON sm.routing_step_id=opo.routing_step_id) required JOIN erp_production_order_operations opo ON opo.id=required.production_order_operation_id JOIN erp_raw_materials rm ON rm.id=required.material_id LEFT JOIN erp_units u ON u.id=rm.primary_unit_id WHERE opo.production_order_id=? GROUP BY required.production_order_operation_id,required.material_id ORDER BY rm.code COLLATE NOCASE');
-    $requiredMaterialsStmt->execute([$selectedOfId]);
-    foreach ($requiredMaterialsStmt->fetchAll(PDO::FETCH_ASSOC) as $requiredMaterial) $operationRequiredMaterials[(int)$requiredMaterial['production_order_operation_id']][] = $requiredMaterial;
-    $operationConsumptionsStmt = $pdo->prepare('SELECT pc.*,rm.code,rm.description,COALESCE(pc.unit_code,u.code) unit_code,CASE pc.stock_unit_type WHEN "ROLL" THEN rl.barcode WHEN "INK" THEN il.barcode END label_number FROM erp_production_consumptions pc JOIN erp_raw_materials rm ON rm.id=pc.raw_material_id LEFT JOIN erp_units u ON u.id=rm.primary_unit_id LEFT JOIN erp_raw_material_roll_labels rl ON pc.stock_unit_type="ROLL" AND rl.id=pc.stock_unit_id LEFT JOIN erp_raw_material_ink_labels il ON pc.stock_unit_type="INK" AND il.id=pc.stock_unit_id WHERE pc.production_order_id=? AND pc.production_order_operation_id IS NOT NULL ORDER BY pc.id');
-    $operationConsumptionsStmt->execute([$selectedOfId]);
-    foreach ($operationConsumptionsStmt->fetchAll(PDO::FETCH_ASSOC) as $consumption) $operationConsumptions[(int)$consumption['production_order_operation_id']][] = $consumption;
+    if ($isBot) {
+        $permissionStmt = $pdo->prepare(ShopfloorBot::operationQuery() . ' WHERE opo.production_order_id=?');
+        $permissionStmt->execute([$selectedOfId]);
+        $allowed = ShopfloorBot::operations($pdo);
+        foreach ($permissionStmt->fetchAll(PDO::FETCH_ASSOC) as $operation) {
+            if (ShopfloorBot::permits($operation, $allowed)) {
+                $botExecutableOperations[(int) $operation['id']] = true;
+            }
+        }
+    } else {
+        $consumptionMaterialsStmt = $pdo->query('SELECT rm.id,rm.code,rm.description,rm.roll_controlled,rm.ink_type_id,u.code unit_code FROM erp_raw_materials rm LEFT JOIN erp_units u ON u.id=rm.primary_unit_id WHERE rm.status="Ativo" ORDER BY rm.code COLLATE NOCASE');
+        $ofConsumptionMaterials = $consumptionMaterialsStmt ? $consumptionMaterialsStmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        $requiredMaterialsStmt = $pdo->prepare('SELECT required.production_order_operation_id,required.material_id,MAX(required.required_qty) required_qty,rm.code,rm.description,u.code unit_code FROM (SELECT r.production_order_operation_id,r.material_id,r.required_qty FROM erp_production_order_material_reservations r UNION ALL SELECT opo.id,sm.material_id,po.planned_quantity*sm.quantity_per_unit FROM erp_production_order_operations opo JOIN erp_production_orders po ON po.id=opo.production_order_id JOIN erp_routing_step_materials sm ON sm.routing_step_id=opo.routing_step_id) required JOIN erp_production_order_operations opo ON opo.id=required.production_order_operation_id JOIN erp_raw_materials rm ON rm.id=required.material_id LEFT JOIN erp_units u ON u.id=rm.primary_unit_id WHERE opo.production_order_id=? GROUP BY required.production_order_operation_id,required.material_id ORDER BY rm.code COLLATE NOCASE');
+        $requiredMaterialsStmt->execute([$selectedOfId]);
+        foreach ($requiredMaterialsStmt->fetchAll(PDO::FETCH_ASSOC) as $requiredMaterial) $operationRequiredMaterials[(int)$requiredMaterial['production_order_operation_id']][] = $requiredMaterial;
+        $operationConsumptionsStmt = $pdo->prepare('SELECT pc.*,rm.code,rm.description,COALESCE(pc.unit_code,u.code) unit_code,CASE pc.stock_unit_type WHEN "ROLL" THEN rl.barcode WHEN "INK" THEN il.barcode END label_number FROM erp_production_consumptions pc JOIN erp_raw_materials rm ON rm.id=pc.raw_material_id LEFT JOIN erp_units u ON u.id=rm.primary_unit_id LEFT JOIN erp_raw_material_roll_labels rl ON pc.stock_unit_type="ROLL" AND rl.id=pc.stock_unit_id LEFT JOIN erp_raw_material_ink_labels il ON pc.stock_unit_type="INK" AND il.id=pc.stock_unit_id WHERE pc.production_order_id=? AND pc.production_order_operation_id IS NOT NULL ORDER BY pc.id');
+        $operationConsumptionsStmt->execute([$selectedOfId]);
+        foreach ($operationConsumptionsStmt->fetchAll(PDO::FETCH_ASSOC) as $consumption) $operationConsumptions[(int)$consumption['production_order_operation_id']][] = $consumption;
+    }
 }
 
 $pageTitle = 'Shopfloor';
@@ -1247,6 +1461,7 @@ require __DIR__ . '/partials/header.php';
 ?>
 
 <section class="shopfloor-shell">
+    <?php if (!$isBot): ?>
     <div class="shopfloor-topbar">
         <div class="shopfloor-topbar-kpis" aria-label="Indicadores diários do colaborador">
             <article class="shopfloor-kpi-card shopfloor-kpi-card-compact">
@@ -1286,6 +1501,8 @@ require __DIR__ . '/partials/header.php';
         </div>
     </div>
 
+    <?php endif; ?>
+
     <?php if ($flashSuccess || $flashError): ?>
         <div class="toast-container position-fixed shopfloor-toast-container" aria-live="polite" aria-atomic="true">
             <div class="toast align-items-center border-0 text-bg-<?= $flashError ? 'danger' : 'success' ?>" role="alert" data-shopfloor-notification data-bs-autohide="true" data-bs-delay="7000">
@@ -1297,6 +1514,7 @@ require __DIR__ . '/partials/header.php';
         </div>
     <?php endif; ?>
 
+    <?php if (!$isBot): ?>
     <div class="modal fade" id="productionLabelModal" tabindex="-1" aria-labelledby="productionLabelModalTitle" aria-hidden="true">
       <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">
         <div class="modal-header"><div><h2 class="modal-title fs-5" id="productionLabelModalTitle">Imprimir etiqueta</h2><p class="small text-secondary mb-0">Selecione uma unidade para imprimir ou acertar as quantidades.</p></div><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
@@ -1400,6 +1618,8 @@ require __DIR__ . '/partials/header.php';
     <script defer src="assets/machine-preview.js?v=5"></script>
     <?php endif; ?>
 
+    <?php endif; ?>
+
     <div class="modal fade" id="workCenterModal" tabindex="-1" aria-labelledby="workCenterModalLabel" aria-hidden="true" data-requires-selection="<?= $selectedWorkCenter ? '0' : '1' ?>">
         <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
             <div class="modal-content">
@@ -1410,7 +1630,7 @@ require __DIR__ . '/partials/header.php';
                 <div class="modal-body">
                     <?php if ($workCenters): ?>
                         <div class="d-grid gap-2">
-                            <?php foreach ($workCenters as $center): ?>
+                            <?php foreach ($workCenters as $center): if ($isBot && !(int) $center['is_active']) continue; ?>
                                 <form method="post" class="js-work-center-form">
                                     <?= csrf_input() ?>
                                     <input type="hidden" name="action" value="select_work_center">
@@ -1469,16 +1689,17 @@ require __DIR__ . '/partials/header.php';
         <form method="get" class="row g-2 align-items-end mb-3" data-of-picker-form><div class="col-md-8"><label class="form-label" for="shopfloorOfSearch">Ordem de fabrico</label><input type="search" id="shopfloorOfSearch" class="form-control shopfloor-of-search" list="shopfloorOfOptions" autocomplete="off" enterkeyhint="search" inputmode="search" data-of-search value="<?= $selectedOf ? h($selectedOf['order_number'].' · '.$selectedOf['product_code'].' · '.$selectedOf['product_description']) : '' ?>" placeholder="Pesquisar por código, nome ou referência..."><input type="hidden" name="of_id" data-of-id value="<?= (int)$selectedOfId ?>"><datalist id="shopfloorOfOptions"><?php foreach ($productionOrders as $of): ?><option data-id="<?= (int)$of['id'] ?>" value="<?= h($of['order_number'].' · '.$of['product_code'].' · '.$of['product_description']) ?>"></option><?php endforeach; ?></datalist></div><div class="col-md-4"><button class="btn btn-primary w-100">Abrir OF</button></div></form>
         <?php if ($selectedOf): ?>
             <h3 class="h6">Documentos obrigatórios</h3>
-            <div class="list-group mb-3"><?php if (!$ofDocuments): ?><div class="list-group-item text-secondary">Sem documentos anexados.</div><?php endif; foreach ($ofDocuments as $doc): ?><div class="list-group-item d-flex justify-content-between gap-2"><div><strong><?= h($doc['title']) ?></strong><?php if (!empty($doc['document_url'])): ?> · <a target="_blank" href="<?= h($doc['document_url']) ?>">visualizar</a><?php endif; ?><div class="small text-secondary"><?= nl2br(h((string)$doc['body'])) ?></div></div><form method="post"><?= csrf_input() ?><input type="hidden" name="action" value="ack_of_document"><input type="hidden" name="document_id" value="<?= (int)$doc['id'] ?>"><button class="btn btn-sm <?= (int)$doc['acknowledged']===1?'btn-success':'btn-outline-success' ?>"><?= (int)$doc['acknowledged']===1?'Confirmado':'Tomei conhecimento' ?></button></form></div><?php endforeach; ?></div>
+            <div class="list-group mb-3"><?php if (!$ofDocuments): ?><div class="list-group-item text-secondary">Sem documentos anexados.</div><?php endif; foreach ($ofDocuments as $doc): ?><div class="list-group-item d-flex justify-content-between gap-2"><div><strong><?= h($doc['title']) ?></strong><?php if (!empty($doc['document_url'])): ?> · <a target="_blank" href="<?= h($doc['document_url']) ?>">visualizar</a><?php endif; ?><div class="small text-secondary"><?= nl2br(h((string)$doc['body'])) ?></div></div><?php if (!$isBot): ?><form method="post"><?= csrf_input() ?><input type="hidden" name="action" value="ack_of_document"><input type="hidden" name="document_id" value="<?= (int)$doc['id'] ?>"><button class="btn btn-sm <?= (int)$doc['acknowledged']===1?'btn-success':'btn-outline-success' ?>"><?= (int)$doc['acknowledged']===1?'Confirmado':'Tomei conhecimento' ?></button></form><?php endif; ?></div><?php endforeach; ?></div>
             <h3 class="h6">Operações</h3>
             <div class="shopfloor-operation-grid">
             <?php foreach ($ofOperations as $op):
                 $isOpen = (int) ($op['open_entry_id'] ?? 0) > 0;
                 $isPaused = $isOpen && (string) ($op['open_entry_status'] ?? '') === 'paused';
                 $checklistPhase = $isOpen ? 'end' : 'start';
-                $showChecklist = $operationChecklistService->isRequired($op, $userId, $checklistPhase);
+                $showChecklist = !$isBot && $operationChecklistService->isRequired($op, $userId, $checklistPhase);
                 $operationChecklistItems = $showChecklist ? $operationChecklistService->items((int) $op['checklist_template_id']) : [];
-                $canRunHere = shopfloor_operation_can_run_at_work_center($op, $selectedWorkCenterId, $selectedWorkCenterMachineId);
+                $canRunHere = shopfloor_operation_can_run_at_work_center($op, $selectedWorkCenterId, $selectedWorkCenterMachineId)
+                    && (!$isBot || (isset($botExecutableOperations[(int) $op['id']]) && ($isOpen || $op['status'] !== 'Concluída')));
             ?>
                 <?php
                     $operationStatusClass = $isPaused ? 'is-paused' : ($isOpen ? 'is-running' : ((string)$op['status'] === 'Concluída' ? 'is-completed' : 'is-pending'));
@@ -1507,6 +1728,7 @@ require __DIR__ . '/partials/header.php';
                             <div><span><i class="bi bi-box-seam" aria-hidden="true"></i> Produção</span><strong><?=(int)($op['requires_good_quantity']??1)===1?h(shopfloor_format_quantity((float)($op['quantity_good']??0))).' / '.h(shopfloor_format_quantity((float)($selectedOf['planned_quantity']??0))):((string)$op['status']==='Concluída'?'100%':'—')?></strong></div>
                         </div>
                         <?php if ($isOpen): ?><div class="shopfloor-operation-live-time"><i class="bi bi-record-circle" aria-hidden="true"></i><span><?= $isPaused ? 'Em pausa' : 'Tempo atual' ?></span><strong class="<?= $isPaused ? 'text-warning' : 'text-primary' ?>" data-production-timer data-elapsed-seconds="<?= (int)($op['open_elapsed_seconds']??0) ?>" data-running="<?= $isPaused ? '0' : '1' ?>">00:00:00</strong></div><?php endif; ?>
+                        <?php if (!$isBot || $canRunHere): ?>
                         <form method="post" id="<?=h($operationFormId)?>" class="row g-2 shopfloor-operation-actions">
                             <?= csrf_input() ?>
                             <input type="hidden" name="action" value="<?= $isOpen ? 'stop_of_operation' : 'start_of_operation' ?>">
@@ -1519,24 +1741,28 @@ require __DIR__ . '/partials/header.php';
                                     <?php elseif($fieldType==='select'): ?><select class="form-select form-select-sm" id="<?=h($fieldId)?>" name="checklist[<?=(int)$checkItem['id']?>]" <?=$required?'required':''?>><option value="">Escolher…</option><?php foreach(json_decode((string)$checkItem['options_json'],true)?:[] as$option):?><option value="<?=h($option)?>"><?=h($option)?></option><?php endforeach;?></select>
                                     <?php else: ?><input class="form-control form-control-sm" id="<?=h($fieldId)?>" type="<?=in_array($fieldType,['number','date'],true)?$fieldType:'text'?>" name="checklist[<?=(int)$checkItem['id']?>]" <?=$fieldType==='number'?'step="any"':''?> <?=$required?'required':''?>><?php endif; ?></div>
                                 <?php endforeach; ?></div><?php endif; ?>
-                            <?php if ($isOpen): ?>
-                                <?php if ((int)($op['requires_good_quantity']??1)===1): ?><div class="col-6 col-xl"><input class="form-control form-control-sm" type="number" min="0" step="0.001" name="quantity_good" placeholder="Qtd. OK (opcional)" inputmode="decimal" data-productivity-quantity></div><?php else: ?><input type="hidden" name="quantity_good" value="0"><?php endif; ?><?php if ((int)($op['requires_good_quantity']??1)===1&&(int)($op['requires_waste']??1)===1): ?><div class="col-6 col-xl"><input class="form-control form-control-sm" type="number" min="0" step="0.001" name="quantity_rejected" placeholder="NOK" inputmode="decimal" data-productivity-rejected></div><?php else: ?><input type="hidden" name="quantity_rejected" value="0"><?php endif; ?><?php if ((int)($op['requires_good_quantity']??1)===1&&(int)($op['requires_waste_reason']??1)===1): ?><div class="col-6 col-xl"><input class="form-control form-control-sm" name="waste_reason" placeholder="Motivo NOK"></div><?php endif; ?><div class="col-6 col-xl"><select class="form-select form-select-sm" name="quality_result"><option value="">Qualidade…</option><option value="pass">Conforme</option><option value="fail">Não conforme</option><option value="na">N/A</option></select></div>
+                            <?php if ($isOpen && (!$isBot || $canRunHere)): ?>
+                                <?php if ((int)($op['requires_good_quantity']??1)===1): ?><div class="col-6 col-xl"><input class="form-control form-control-sm" type="number" min="0" step="0.001" name="quantity_good" placeholder="Qtd. OK (opcional)" inputmode="decimal" data-productivity-quantity></div><?php else: ?><input type="hidden" name="quantity_good" value="0"><?php endif; ?><?php if ((int)($op['requires_good_quantity']??1)===1&&(int)($op['requires_waste']??1)===1): ?><div class="col-6 col-xl"><input class="form-control form-control-sm" type="number" min="0" step="0.001" name="quantity_rejected" placeholder="NOK" inputmode="decimal" data-productivity-rejected></div><?php else: ?><input type="hidden" name="quantity_rejected" value="0"><?php endif; ?><?php if ((int)($op['requires_good_quantity']??1)===1&&(int)($op['requires_waste_reason']??1)===1): ?><div class="col-6 col-xl"><input class="form-control form-control-sm" name="waste_reason" placeholder="Motivo NOK"></div><?php endif; ?><?php if (!$isBot): ?><div class="col-6 col-xl"><select class="form-select form-select-sm" name="quality_result"><option value="">Qualidade…</option><option value="pass">Conforme</option><option value="fail">Não conforme</option><option value="na">N/A</option></select></div><?php else: ?><div class="col-12"><input class="form-control form-control-sm" name="notes" placeholder="Observações" aria-label="Observações"></div><?php endif; ?>
                             <?php endif; ?>
                         </form>
+                        <?php endif; ?>
                     </div>
                     <aside class="shopfloor-operation-action-rail" aria-label="Ações de <?=h($op['code'].' - '.$op['name'])?>">
                         <?php if (!$canRunHere): ?>
-                            <button type="button" class="shopfloor-operation-action" disabled title="Operação disponível apenas para acompanhamento neste posto" aria-label="Apenas acompanhamento"><i class="bi bi-eye" aria-hidden="true"></i></button>
+                            <button type="button" class="shopfloor-operation-action" disabled title="<?= $isBot ? 'Operação disponível apenas para acompanhamento pela conta técnica' : 'Operação disponível apenas para acompanhamento neste posto' ?>" aria-label="Apenas acompanhamento"><i class="bi bi-eye" aria-hidden="true"></i></button>
                         <?php else: ?>
                             <button class="shopfloor-operation-action <?= $isOpen ? 'is-stop' : 'is-start' ?>" type="submit" form="<?=h($operationFormId)?>" title="<?= $isOpen ? 'Terminar operação' : 'Iniciar operação' ?>" aria-label="<?= $isOpen ? 'Terminar operação' : 'Iniciar operação' ?>"><i class="bi <?= $isOpen ? 'bi-stop-fill' : 'bi-play-fill' ?>" aria-hidden="true"></i></button>
                         <?php endif; ?>
                         <?php if ($isOpen && $canRunHere): ?><form method="post"><?= csrf_input() ?><input type="hidden" name="action" value="<?= $isPaused ? 'resume_operation' : 'pause_operation' ?>"><input type="hidden" name="entry_id" value="<?=(int)$op['open_entry_id']?>"><button class="shopfloor-operation-action <?= $isPaused ? 'is-resume' : '' ?>" title="<?= $isPaused ? 'Retomar produção' : 'Pausar produção' ?>" aria-label="<?= $isPaused ? 'Retomar produção' : 'Pausar produção' ?>"><i class="bi <?= $isPaused ? 'bi-play-circle' : 'bi-pause-fill' ?>" aria-hidden="true"></i></button></form><?php endif; ?>
+                        <?php if (!$isBot): ?>
                         <button type="button" class="shopfloor-operation-action" data-bs-toggle="modal" data-bs-target="#materialConsumptionModal-<?=(int)$op['id']?>" <?= $ofConsumptionMaterials ? 'title="Registar consumo" aria-label="Registar consumo"' : 'disabled title="Não existem materiais ativos" aria-label="Registar consumo indisponível"' ?>><i class="bi bi-box-seam" aria-hidden="true"></i></button>
                         <?php if(gt_erp_user_can($pdo,$user,'ink.prepare')):?><a class="shopfloor-operation-action" data-ink-open href="colorimetry.php?tab=stock&amp;production_order_id=<?=$selectedOfId?>" title="Consumir tinta preparada nesta OF" aria-label="Consumir tinta preparada nesta OF"><i class="bi bi-palette-fill" aria-hidden="true"></i></a><?php endif;?>
                         <?php if(!empty($op['product_label_enabled'])):?><button type="button" class="shopfloor-operation-action" data-bs-toggle="modal" data-bs-target="#productGoodsLabelModal" data-product-label-operation="<?=(int)$op['id']?>" data-product-label-quantity="<?=h((string)((float)$op['quantity_good']>0?$op['quantity_good']:$selectedOf['planned_quantity']))?>" title="Imprimir etiqueta" aria-label="Imprimir etiqueta"><i class="bi bi-tag" aria-hidden="true"></i></button><?php endif;?>
+                        <?php endif; ?>
                     </aside>
                 </article>
                 <?php
+                    if ($isBot) continue;
                     $requiredConsumptionRows = $operationRequiredMaterials[(int)$op['id']] ?? [];
                     $savedConsumptionRows = $operationConsumptions[(int)$op['id']] ?? [];
                     $suggestRoll=false;$suggestInk=false;
@@ -1562,7 +1788,7 @@ require __DIR__ . '/partials/header.php';
             <?php endforeach; ?></div>
             <?php foreach ($ofOperations as $op):
                 $isOpen = (int) ($op['open_entry_id'] ?? 0) > 0;
-                $showStartChecklist = $isOpen && $operationChecklistService->isRequired($op, $userId, 'start');
+                $showStartChecklist = !$isBot && $isOpen && $operationChecklistService->isRequired($op, $userId, 'start');
                 if (!$showStartChecklist) continue;
                 $startChecklistItems = $operationChecklistService->items((int) $op['checklist_template_id']);
             ?>
@@ -1585,6 +1811,7 @@ require __DIR__ . '/partials/header.php';
         <?php endif; ?>
     </div>
 
+    <?php if (!$isBot): ?>
     <section class="shopfloor-panel mb-4" aria-labelledby="humanResourcesHeading">
         <button
             class="shopfloor-panel-header shopfloor-collapsible-trigger w-100 border-0 bg-transparent p-0 text-start"
@@ -2108,10 +2335,12 @@ require __DIR__ . '/partials/header.php';
             </div>
         </div>
     </section>
+    <?php endif; ?>
     </div>
 
 </section>
 
+<?php if (!$isBot): ?>
 <div class="modal fade" id="shopfloorClockEntryRequiredModal" tabindex="-1" aria-labelledby="shopfloorClockEntryRequiredModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
@@ -2136,6 +2365,8 @@ require __DIR__ . '/partials/header.php';
         </div>
     </div>
 </div>
+
+<?php endif; ?>
 
 <?php if ($articleArtwork): ?>
 <?php
@@ -2199,8 +2430,8 @@ $articleArtworkPageCount = $articleArtworkPresentation['kind'] === 'pdf' ? Artic
 <script>
 (() => {
     const modalElement = document.getElementById('shopfloorClockEntryRequiredModal');
-    const hasOpenClockEntry = <?= $hasOpenClockEntryToday ? 'true' : 'false' ?>;
-    const showRequiredModal = <?= $showClockEntryRequiredModal && !$activeBreakEntry ? 'true' : 'false' ?>;
+    const hasOpenClockEntry = <?= ($isBot || $hasOpenClockEntryToday) ? 'true' : 'false' ?>;
+    const showRequiredModal = <?= $showClockEntryRequiredModal && empty($activeBreakEntry) ? 'true' : 'false' ?>;
     const showModal = () => {
         if (!modalElement || typeof bootstrap === 'undefined') return false;
         bootstrap.Modal.getOrCreateInstance(modalElement).show();

@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/bootstrap/app.php';
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/app/Services/ShopfloorBot.php';
 
 $taskforceComposerAutoload = __DIR__ . '/vendor/autoload.php';
 if (is_file($taskforceComposerAutoload)) {

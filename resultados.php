@@ -449,33 +449,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canValidateResults) {
             echo json_encode(['ok' => false, 'message' => 'Dados inválidos para guardar relação de ausência.']);
             exit;
         }
-        $catalogStmt = $pdo->query('SELECT reason_code, sage_code, label FROM shopfloor_absence_reasons WHERE is_active = 1');
-        $catalogRows = $catalogStmt->fetchAll(PDO::FETCH_ASSOC);
-        $pdo->prepare('DELETE FROM shopfloor_absence_time_allocations WHERE user_id = ? AND work_date = ?')->execute([$targetUserId, $workDate]);
-        $insertStmt = $pdo->prepare('INSERT INTO shopfloor_absence_time_allocations(user_id, work_date, absence_request_id, absence_code, absence_reason, allocated_minutes, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)');
-        $allocatedMinutesTotal = 0;
-        $savedCodes = [];
-        foreach ($allocations as $item) {
-            $absenceRequestId = (int) ($item['absence_request_id'] ?? 0);
-            $absenceCode = trim((string) ($item['absence_code'] ?? ''));
-            $absenceReason = trim((string) ($item['absence_reason'] ?? ''));
-            $allocatedValue = trim((string) ($item['allocated_duration'] ?? ''));
-            $allocatedMinutes = parse_hhmm_to_minutes($allocatedValue);
-            if ($absenceCode === '' || $allocatedMinutes === null || $allocatedMinutes <= 0) { continue; }
-            $normalizedAbsenceCode = strtoupper(preg_replace('/[^A-Z0-9]/', '', $absenceCode) ?? '');
-            $catalogRow = null;
-            foreach ($catalogRows as $candidateRow) {
-                $candidateReasonCode = strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) ($candidateRow['reason_code'] ?? '')) ?? '');
-                $candidateSageCode = strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) ($candidateRow['sage_code'] ?? '')) ?? '');
-                if ($normalizedAbsenceCode !== '' && ($normalizedAbsenceCode === $candidateSageCode || $normalizedAbsenceCode === $candidateReasonCode)) { $catalogRow = $candidateRow; break; }
+        $allocationTransaction = false;
+        try {
+            $pdo->exec('BEGIN IMMEDIATE');
+            $allocationTransaction = true;
+            $catalogStmt = $pdo->query('SELECT reason_code, sage_code, label FROM shopfloor_absence_reasons WHERE is_active = 1');
+            $catalogRows = $catalogStmt->fetchAll(PDO::FETCH_ASSOC);
+            $pdo->prepare('DELETE FROM shopfloor_absence_time_allocations WHERE user_id = ? AND work_date = ?')->execute([$targetUserId, $workDate]);
+            $insertStmt = $pdo->prepare('INSERT INTO shopfloor_absence_time_allocations(user_id, work_date, absence_request_id, absence_code, absence_reason, allocated_minutes, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)');
+            $allocatedMinutesTotal = 0;
+            $savedCodes = [];
+            foreach ($allocations as $item) {
+                $absenceRequestId = (int) ($item['absence_request_id'] ?? 0);
+                $absenceCode = trim((string) ($item['absence_code'] ?? ''));
+                $absenceReason = trim((string) ($item['absence_reason'] ?? ''));
+                $allocatedValue = trim((string) ($item['allocated_duration'] ?? ''));
+                $allocatedMinutes = parse_hhmm_to_minutes($allocatedValue);
+                if ($absenceCode === '' || $allocatedMinutes === null || $allocatedMinutes <= 0) { continue; }
+                $normalizedAbsenceCode = strtoupper(preg_replace('/[^A-Z0-9]/', '', $absenceCode) ?? '');
+                $catalogRow = null;
+                foreach ($catalogRows as $candidateRow) {
+                    $candidateReasonCode = strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) ($candidateRow['reason_code'] ?? '')) ?? '');
+                    $candidateSageCode = strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) ($candidateRow['sage_code'] ?? '')) ?? '');
+                    if ($normalizedAbsenceCode !== '' && ($normalizedAbsenceCode === $candidateSageCode || $normalizedAbsenceCode === $candidateReasonCode)) { $catalogRow = $candidateRow; break; }
+                }
+                if (!$catalogRow) { continue; }
+                $resolvedAbsenceCode = trim((string) ($catalogRow['sage_code'] ?? '')) ?: trim((string) ($catalogRow['reason_code'] ?? '')) ?: $absenceCode;
+                if ($absenceReason === '') { $absenceReason = trim((string) ($catalogRow['label'] ?? '')); }
+                $storedRequestId = $absenceRequestId > 0 ? $absenceRequestId : 0;
+                $insertStmt->execute([$targetUserId, $workDate, $storedRequestId, $resolvedAbsenceCode, $absenceReason, $allocatedMinutes, $userId]);
+                $allocatedMinutesTotal += $allocatedMinutes;
+                $savedCodes[] = $resolvedAbsenceCode;
             }
-            if (!$catalogRow) { continue; }
-            $resolvedAbsenceCode = trim((string) ($catalogRow['sage_code'] ?? '')) ?: trim((string) ($catalogRow['reason_code'] ?? '')) ?: $absenceCode;
-            if ($absenceReason === '') { $absenceReason = trim((string) ($catalogRow['label'] ?? '')); }
-            $storedRequestId = $absenceRequestId > 0 ? $absenceRequestId : 0;
-            $insertStmt->execute([$targetUserId, $workDate, $storedRequestId, $resolvedAbsenceCode, $absenceReason, $allocatedMinutes, $userId]);
-            $allocatedMinutesTotal += $allocatedMinutes;
-            $savedCodes[] = $resolvedAbsenceCode;
+            $pdo->exec('COMMIT');
+        } catch (Throwable $exception) {
+            if ($allocationTransaction) {
+                $pdo->exec('ROLLBACK');
+            }
+            if ($exception instanceof PDOException && (((int) ($exception->errorInfo[1] ?? 0)) & 255) === 19) {
+                echo json_encode(['ok' => false, 'message' => 'Não foi possível associar a ausência. Verifique o pedido e os registos desse dia. Os dados anteriores foram mantidos.']);
+                exit;
+            }
+            if (!$exception instanceof PDOException || !in_array(((int) ($exception->errorInfo[1] ?? $exception->getCode())) & 255, [5, 6], true)) {
+                throw $exception;
+            }
+            echo json_encode(['ok' => false, 'message' => 'Base de dados ocupada. As ausências não foram alteradas. Tente novamente.']);
+            exit;
         }
         if ($allocatedMinutesTotal <= 0) {
             log_app_event($pdo, $userId, 'shopfloor.absence_time_allocation.clear', 'Relação de ausência removida do dia de picagens.', [

@@ -13,6 +13,7 @@ if (app_config('env') === 'test' && !headers_sent()) {
     header('X-Robots-Tag: noindex, nofollow, noarchive');
 }
 $user = current_user($pdo);
+$isTechnicalShopfloorShell = !empty($isBot) && basename((string) ($_SERVER['SCRIPT_NAME'] ?? '')) === 'shopfloor.php';
 $navbarLogo = app_setting($pdo, 'logo_navbar_light');
 $showHrMenu = $user && ((int) ($user['is_admin'] ?? 0) === 1 || (string) ($user['access_profile'] ?? '') === 'RH');
 $showBiMenu = $user && (int)($user['is_admin'] ?? 0) === 1;
@@ -51,7 +52,7 @@ if ($user && $showCrmMenu) {
     }
 }
 $isShopfloorOnlyNavigation = $user && has_shopfloor_only_navigation($user);
-$isPinLogin = $user && (string) ($_SESSION['login_mode'] ?? '') === 'pin';
+$isPinLogin = $isTechnicalShopfloorShell || ($user && (string) ($_SESSION['login_mode'] ?? '') === 'pin');
 
 if ($user && !isset($navbarClockControl)) {
     // Keep navbar query variables isolated from the page that includes this partial.
@@ -125,7 +126,7 @@ $isCurrentFile = static function ($file) use ($currentFile) {
 $isCurrentGroup = static function (array $files) use ($currentFile) {
     return in_array($currentFile, $files, true);
 };
-$gtHasAuthenticatedShell = !empty($user);
+$gtHasAuthenticatedShell = !empty($user) || $isTechnicalShopfloorShell;
 $resolvedBodyClass = trim('gt-body ' . (isset($bodyClass) ? (string) $bodyClass : 'bg-light') . ($gtHasAuthenticatedShell ? ' gt-authenticated' : ' gt-guest') . ($isPinLogin ? ' gt-pin-login' : ''));
 
 header('Content-Type: text/html; charset=UTF-8');
@@ -148,7 +149,7 @@ header('Content-Type: text/html; charset=UTF-8');
 <?php if (app_config('env') === 'test'): ?>
 <div class="alert alert-warning rounded-0 text-center fw-bold mb-0 py-2" role="status">AMBIENTE DE TESTE — emails, tarefas automáticas e integrações externas desativados</div>
 <?php endif; ?>
-<?php if ($user): ?>
+<?php if ($gtHasAuthenticatedShell): ?>
 <div class="gt-app-shell<?= $isPinLogin ? ' gt-pin-session' : '' ?>">
     <?php if (!$isPinLogin): ?>
     <aside class="gt-sidebar" id="gtSidebar" aria-label="Navegação principal">
@@ -232,6 +233,17 @@ header('Content-Type: text/html; charset=UTF-8');
                         <summary><span><i class="bi bi-people"></i>Recursos humanos</span><i class="bi bi-chevron-down gt-nav-chevron"></i></summary>
                         <div class="gt-nav-submenu">
                             <a class="<?= $isCurrentFile('hr.php') ? 'is-active' : '' ?>" href="hr.php"><i class="bi bi-grid" aria-hidden="true"></i><span>Visão geral RH</span></a>
+                            <span class="gt-nav-label">Acessos frequentes</span>
+                            <a class="<?= $isCurrentFile('resultados.php') ? 'is-active' : '' ?>" href="resultados.php"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i><span>Resultados</span></a>
+                            <a class="<?= $isCurrentFile('shopfloor_break_reasons.php') ? 'is-active' : '' ?>" href="shopfloor_break_reasons.php"><i class="bi bi-cup-hot" aria-hidden="true"></i><span>Pausas e paragens</span></a>
+                            <a class="<?= $isCurrentFile('shopfloor_break_dashboard.php') ? 'is-active' : '' ?>" href="shopfloor_break_dashboard.php"><i class="bi bi-pie-chart" aria-hidden="true"></i><span>Dashboard de pausas</span></a>
+                            <a class="<?= $isCurrentFile('payroll.php') ? 'is-active' : '' ?>" href="payroll.php"><i class="bi bi-file-earmark-arrow-down" aria-hidden="true"></i><span>Export Payroll</span></a>
+                            <span class="gt-nav-label">Operação diária</span>
+                            <a class="<?= $isCurrentFile('hr_calendar.php') ? 'is-active' : '' ?>" href="hr_calendar.php"><i class="bi bi-calendar3" aria-hidden="true"></i><span>Calendário</span></a>
+                            <a class="<?= $isCurrentFile('hr_absences.php') ? 'is-active' : '' ?>" href="hr_absences.php"><i class="bi bi-person-dash" aria-hidden="true"></i><span>Ausências</span></a>
+                            <a class="<?= $isCurrentFile('hr_vacations.php') ? 'is-active' : '' ?>" href="hr_vacations.php"><i class="bi bi-sun" aria-hidden="true"></i><span>Férias</span></a>
+                            <a class="<?= $isCurrentFile('hr_bank.php') ? 'is-active' : '' ?>" href="hr_bank.php"><i class="bi bi-hourglass-split" aria-hidden="true"></i><span>Banco de horas</span></a>
+                            <a class="<?= $isCurrentFile('hr_alerts.php') ? 'is-active' : '' ?>" href="hr_alerts.php"><i class="bi bi-bell" aria-hidden="true"></i><span>Alertas RH</span></a>
                             <span class="gt-nav-label">Gestão base</span>
                             <a class="<?= $isCurrentFile('users.php') ? 'is-active' : '' ?>" href="users.php"><i class="bi bi-person" aria-hidden="true"></i><span>Utilizadores</span></a>
                             <a class="<?= $isCurrentFile('hr_schedules.php') ? 'is-active' : '' ?>" href="hr_schedules.php"><i class="bi bi-clock" aria-hidden="true"></i><span>Horários</span></a>
@@ -239,16 +251,6 @@ header('Content-Type: text/html; charset=UTF-8');
                             <a class="<?= $isCurrentFile('hr_organogram.php') ? 'is-active' : '' ?>" href="hr_organogram.php"><i class="bi bi-diagram-3" aria-hidden="true"></i><span>Organograma</span></a>
                             <a class="<?= $isCurrentFile('hr_skills.php') ? 'is-active' : '' ?>" href="hr_skills.php"><i class="bi bi-stars" aria-hidden="true"></i><span>Matriz de competências</span></a>
                             <a class="<?= $isCurrentFile('hr_job_descriptions.php') ? 'is-active' : '' ?>" href="hr_job_descriptions.php"><i class="bi bi-journal-text" aria-hidden="true"></i><span>Cadernos de encargos</span></a>
-                            <span class="gt-nav-label">Operação diária</span>
-                            <a class="<?= $isCurrentFile('hr_calendar.php') ? 'is-active' : '' ?>" href="hr_calendar.php"><i class="bi bi-calendar3" aria-hidden="true"></i><span>Calendário</span></a>
-                            <a class="<?= $isCurrentFile('hr_absences.php') ? 'is-active' : '' ?>" href="hr_absences.php"><i class="bi bi-person-dash" aria-hidden="true"></i><span>Ausências</span></a>
-                            <a class="<?= $isCurrentFile('hr_vacations.php') ? 'is-active' : '' ?>" href="hr_vacations.php"><i class="bi bi-sun" aria-hidden="true"></i><span>Férias</span></a>
-                            <a class="<?= $isCurrentFile('hr_bank.php') ? 'is-active' : '' ?>" href="hr_bank.php"><i class="bi bi-hourglass-split" aria-hidden="true"></i><span>Banco de horas</span></a>
-                            <a class="<?= $isCurrentFile('hr_alerts.php') ? 'is-active' : '' ?>" href="hr_alerts.php"><i class="bi bi-bell" aria-hidden="true"></i><span>Alertas RH</span></a>
-                            <a class="<?= $isCurrentFile('resultados.php') ? 'is-active' : '' ?>" href="resultados.php"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i><span>Resultados</span></a>
-                            <a class="<?= $isCurrentFile('shopfloor_break_dashboard.php') ? 'is-active' : '' ?>" href="shopfloor_break_dashboard.php"><i class="bi bi-pie-chart" aria-hidden="true"></i><span>Dashboard de pausas</span></a>
-                            <a class="<?= $isCurrentFile('payroll.php') ? 'is-active' : '' ?>" href="payroll.php"><i class="bi bi-file-earmark-arrow-down" aria-hidden="true"></i><span>Export Payroll</span></a>
-                            <a class="<?= $isCurrentFile('shopfloor_break_reasons.php') ? 'is-active' : '' ?>" href="shopfloor_break_reasons.php"><i class="bi bi-cup-hot" aria-hidden="true"></i><span>Pausas e paragens</span></a>
                             <a class="<?= $isCurrentFile('shopfloor_absence_reasons.php') ? 'is-active' : '' ?>" href="shopfloor_absence_reasons.php"><i class="bi bi-card-list" aria-hidden="true"></i><span>Motivos de ausência</span></a>
                             <a class="<?= $isCurrentFile('hr_evaluation_rules.php') ? 'is-active' : '' ?>" href="hr_evaluation_rules.php"><i class="bi bi-sliders" aria-hidden="true"></i><span>Regras de avaliação</span></a>
                         </div>
@@ -309,17 +311,21 @@ header('Content-Type: text/html; charset=UTF-8');
             <?php endif; ?>
             <?php if (!empty($showProductionLabelShortcuts)): ?>
                 <div class="d-flex gap-2 me-auto shopfloor-header-shortcuts" role="group" aria-label="Atalhos do Shopfloor">
-                    <?php if ($currentFile === 'shopfloor.php' && isset($selectedWorkCenter)): ?>
+                    <?php if ($currentFile === 'shopfloor.php' && (isset($selectedWorkCenter) || $isTechnicalShopfloorShell)): ?>
                         <button type="button" class="btn btn-sm <?= $selectedWorkCenter ? 'btn-outline-primary' : 'btn-warning' ?> fw-semibold" data-bs-toggle="modal" data-bs-target="#workCenterModal" aria-label="<?= h($selectedWorkCenter ? 'Alterar centro de trabalho: ' . (string) $selectedWorkCenter['code'] . ' · ' . (string) $selectedWorkCenter['name'] : 'Escolher centro de trabalho') ?>" title="<?= h($selectedWorkCenter ? (string) $selectedWorkCenter['code'] . ' · ' . (string) $selectedWorkCenter['name'] : 'Escolher centro de trabalho') ?>">
                             <i class="bi bi-geo-alt-fill" aria-hidden="true"></i>
                         </button>
+                        <?php if (!$isTechnicalShopfloorShell): ?>
                         <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#machineDocsModal" aria-label="Documentação da máquina" title="Documentação da máquina">
                             <i class="bi bi-book" aria-hidden="true"></i>
                         </button>
+                        <?php endif; ?>
                     <?php endif; ?>
+                    <?php if (!$isTechnicalShopfloorShell): ?>
                     <button type="button" class="btn btn-sm btn-warning fw-semibold" data-bs-toggle="modal" data-bs-target="#productionLabelModal" aria-label="Etiquetas" title="Etiquetas">
                         <i class="bi bi-tags-fill" aria-hidden="true"></i>
                     </button>
+                    <?php endif; ?>
                     <?php if (function_exists('gt_erp_user_can') && $user && gt_erp_user_can($pdo,$user,'ink.prepare')): ?>
                         <a class="btn btn-sm btn-warning fw-semibold" href="colorimetry.php" data-ink-open title="Tintas / Cores" aria-label="Tintas / Cores"><i class="bi bi-palette-fill" aria-hidden="true"></i></a>
                     <?php endif; ?>
@@ -369,10 +375,10 @@ header('Content-Type: text/html; charset=UTF-8');
                         <span><?= $activeBreak ? 'Terminar pausa/paragem' : 'Iniciar pausa/paragem' ?></span>
                     </button>
                 <?php endif; ?>
-                <?php if ($currentFile === 'shopfloor.php' && $user): ?>
+                <?php if ($currentFile === 'shopfloor.php' && ($user || $isTechnicalShopfloorShell)): ?>
                     <div class="shopfloor-user-identity" aria-label="Utilizador atual">
                         <i class="bi bi-person-circle" aria-hidden="true"></i>
-                        <span><?= h($shopfloorUserLabel) ?></span>
+                        <span><?= h($isTechnicalShopfloorShell ? ShopfloorBot::NAME : $shopfloorUserLabel) ?></span>
                     </div>
                     <a class="btn btn-sm btn-outline-secondary shopfloor-switch-user" href="logout.php?next=pin" aria-label="Trocar de utilizador" title="Trocar de utilizador">
                         <i class="bi bi-person-gear" aria-hidden="true"></i>
