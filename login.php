@@ -161,7 +161,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     session_regenerate_id(true);
                     $_SESSION['user_id'] = (int) $matchedPinUser['id'];
                     $_SESSION['login_at'] = date('Y-m-d H:i:s');
-                    $_SESSION['login_mode'] = 'pin';
+                    shopfloor_begin_pin_session();
                     RateLimiter::recordLoginAttempt($pdo, $pinIdentifier, $requestIp, true);
                     update_last_login($pdo, (int) $matchedPinUser['id']);
                     AuditLog::write($pdo, (int) $matchedPinUser['id'], 'auth.login_success', ['mode' => 'pin']);

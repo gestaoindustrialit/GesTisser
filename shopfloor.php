@@ -1163,6 +1163,27 @@ $pageTitle = 'Shopfloor';
 $bodyClass = 'shopfloor-body';
 $showProductionLabelShortcuts = true;
 require __DIR__ . '/partials/header.php';
+if (($_SESSION['login_mode'] ?? '') === 'pin'): ?>
+<script>
+(() => {
+    const remaining = <?= max(0, (int) $_SESSION['pin_expires_at'] - time()) ?> * 1000;
+    const deadline = Date.now() + remaining;
+    function checkExpiry(event) {
+        if (Date.now() < deadline) return;
+        if (event) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+        window.location.replace('login.php?mode=pin');
+    }
+    window.setTimeout(checkExpiry, remaining);
+    window.addEventListener('pageshow', checkExpiry);
+    document.addEventListener('visibilitychange', checkExpiry);
+    document.addEventListener('submit', checkExpiry, true);
+    document.addEventListener('click', checkExpiry, true);
+})();
+</script>
+<?php endif;
 ?>
 
 <section class="shopfloor-shell">
