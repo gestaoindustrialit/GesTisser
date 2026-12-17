@@ -15,6 +15,16 @@ if (!$isAdmin && !$isRh) {
 $flashSuccess = null;
 $flashError = null;
 
+function normalize_break_timestamp(string $value): string
+{
+    $value = str_replace('T', ' ', $value);
+    if (strlen($value) === 16) {
+        $value .= ':00';
+    }
+    $date = DateTimeImmutable::createFromFormat('Y-m-d H:i:s', $value, new DateTimeZone('UTC'));
+    return $date && $date->format('Y-m-d H:i:s') === $value ? $value : '';
+}
+
 function break_duration_to_seconds(string $duration): int
 {
     $normalized = trim($duration);
@@ -106,9 +116,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $entryId = (int) ($_POST['entry_id'] ?? 0);
         $targetUserId = (int) ($_POST['user_id'] ?? 0);
         $reasonId = (int) ($_POST['break_reason_id'] ?? 0);
-        $startAt = trim((string) ($_POST['started_at'] ?? ''));
+        $startAt = normalize_break_timestamp(trim((string) ($_POST['started_at'] ?? '')));
         $endAtRaw = trim((string) ($_POST['ended_at'] ?? ''));
-        $endAt = $endAtRaw !== '' ? $endAtRaw : null;
+        $endAt = $endAtRaw !== '' ? normalize_break_timestamp($endAtRaw) : null;
         $comment = trim((string) ($_POST['comment'] ?? ''));
 
         $reasonStmt = $pdo->prepare('SELECT id, break_type, requires_comment FROM shopfloor_break_reasons WHERE id = ? LIMIT 1');
@@ -119,7 +129,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $flashError = 'Preencha utilizador, tipo e data de início.';
         } elseif ((int) ($reason['requires_comment'] ?? 0) === 1 && $comment === '') {
             $flashError = 'Este motivo exige comentário obrigatório.';
-        } elseif ($endAt !== null && strtotime($endAt) !== false && strtotime($startAt) !== false && strtotime($endAt) < strtotime($startAt)) {
+        } elseif ($endAt === '') {
+            $flashError = 'A data de fim é inválida.';
+        } elseif ($endAt !== null && $endAt < $startAt) {
             $flashError = 'A data de fim não pode ser anterior à data de início.';
         } else {
             if ($action === 'create_entry') {
@@ -222,11 +234,11 @@ $totalPages = max(1, (int) ceil($totalEntries / $perPage));
 $currentPage = min($currentPage, $totalPages);
 $offset = ($currentPage - 1) * $perPage;
 
-$entriesSql = 'SELECT b.id, b.user_id, u.name AS user_name, b.started_at, b.ended_at, b.break_type, b.comment, b.break_reason_id, r.code, r.label FROM shopfloor_break_entries b INNER JOIN users u ON u.id = b.user_id INNER JOIN shopfloor_break_reasons r ON r.id = b.break_reason_id';
+$entriesSql = 'SELECT b.id, b.user_id, u.name AS user_name, COALESCE(datetime(b.started_at), b.started_at) AS started_at, COALESCE(datetime(b.ended_at), b.ended_at) AS ended_at, b.break_type, b.comment, b.break_reason_id, r.code, r.label FROM shopfloor_break_entries b INNER JOIN users u ON u.id = b.user_id INNER JOIN shopfloor_break_reasons r ON r.id = b.break_reason_id';
 if ($where) {
     $entriesSql .= ' WHERE ' . implode(' AND ', $where);
 }
-$entriesSql .= ' ORDER BY b.started_at DESC LIMIT ' . $perPage . ' OFFSET ' . $offset;
+$entriesSql .= ' ORDER BY datetime(b.started_at) DESC, b.id DESC LIMIT ' . $perPage . ' OFFSET ' . $offset;
 
 $entriesStmt = $pdo->prepare($entriesSql);
 $entriesStmt->execute($params);
@@ -315,8 +327,8 @@ require __DIR__ . '/partials/header.php';
                     <input type="hidden" name="action" value="create_entry">
                     <div class="col-md-3"><label class="form-label">Utilizador</label><select name="user_id" class="form-select" required><option value="">Selecionar</option><?php foreach ($users as $listUser): ?><option value="<?= (int) $listUser['id'] ?>"><?= h((string) $listUser['name']) ?></option><?php endforeach; ?></select></div>
                     <div class="col-md-3"><label class="form-label">Motivo</label><select name="break_reason_id" class="form-select" required><option value="">Selecionar</option><?php foreach ($reasons as $reason): ?><option value="<?= (int) $reason['id'] ?>"><?= h((string) $reason['code']) ?> | <?= h((string) $reason['label']) ?> (<?= h((string) $reason['break_type']) ?>)</option><?php endforeach; ?></select></div>
-                    <div class="col-md-2"><label class="form-label">Início</label><input type="datetime-local" name="started_at" class="form-control" required></div>
-                    <div class="col-md-2"><label class="form-label">Fim</label><input type="datetime-local" name="ended_at" class="form-control"></div>
+                    <div class="col-md-2"><label class="form-label">Início</label><input type="datetime-local" step="1" name="started_at" class="form-control" required></div>
+                    <div class="col-md-2"><label class="form-label">Fim</label><input type="datetime-local" step="1" name="ended_at" class="form-control"></div>
                     <div class="col-md-2"><label class="form-label">Comentário</label><input type="text" name="comment" class="form-control"></div>
                     <div class="col-12"><button type="submit" class="btn btn-success">Guardar registo</button></div>
                 </form>
@@ -373,8 +385,8 @@ require __DIR__ . '/partials/header.php';
                                                     <div class="row g-2">
                                                         <div class="col-md-6"><label class="form-label">Utilizador</label><select name="user_id" class="form-select"><?php foreach ($users as $listUser): ?><option value="<?= (int) $listUser['id'] ?>" <?= (int) $entry['user_id'] === (int) $listUser['id'] ? 'selected' : '' ?>><?= h((string) $listUser['name']) ?></option><?php endforeach; ?></select></div>
                                                         <div class="col-md-6"><label class="form-label">Motivo</label><select name="break_reason_id" class="form-select"><?php foreach ($reasons as $reason): ?><option value="<?= (int) $reason['id'] ?>" <?= (int) $entry['break_reason_id'] === (int) $reason['id'] ? 'selected' : '' ?>><?= h((string) $reason['code']) ?> | <?= h((string) $reason['label']) ?></option><?php endforeach; ?></select></div>
-                                                        <div class="col-md-6"><label class="form-label">Início</label><input type="datetime-local" name="started_at" class="form-control" value="<?= h(date('Y-m-d\TH:i', strtotime((string) $entry['started_at']))) ?>"></div>
-                                                        <div class="col-md-6"><label class="form-label">Fim</label><input type="datetime-local" name="ended_at" class="form-control" value="<?= !empty($entry['ended_at']) ? h(date('Y-m-d\TH:i', strtotime((string) $entry['ended_at']))) : '' ?>"></div>
+                                                        <div class="col-md-6"><label class="form-label">Início</label><input type="datetime-local" step="1" name="started_at" class="form-control" value="<?= h(str_replace(' ', 'T', (string) $entry['started_at'])) ?>"></div>
+                                                        <div class="col-md-6"><label class="form-label">Fim</label><input type="datetime-local" step="1" name="ended_at" class="form-control" value="<?= !empty($entry['ended_at']) ? h(str_replace(' ', 'T', (string) $entry['ended_at'])) : '' ?>"></div>
                                                         <div class="col-12"><label class="form-label">Comentário</label><input type="text" name="comment" class="form-control" value="<?= h((string) ($entry['comment'] ?? '')) ?>"></div>
                                                     </div>
                                                 </div>
