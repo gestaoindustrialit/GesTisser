@@ -13,6 +13,7 @@ if (app_config('env') === 'test' && !headers_sent()) {
     header('X-Robots-Tag: noindex, nofollow, noarchive');
 }
 $user = current_user($pdo);
+$isTechnicalShopfloorShell = !empty($isBot) && basename((string) ($_SERVER['SCRIPT_NAME'] ?? '')) === 'shopfloor.php';
 $navbarLogo = app_setting($pdo, 'logo_navbar_light');
 $showHrMenu = $user && ((int) ($user['is_admin'] ?? 0) === 1 || (string) ($user['access_profile'] ?? '') === 'RH');
 $showBiMenu = $user && (int)($user['is_admin'] ?? 0) === 1;
@@ -51,7 +52,7 @@ if ($user && $showCrmMenu) {
     }
 }
 $isShopfloorOnlyNavigation = $user && has_shopfloor_only_navigation($user);
-$isPinLogin = $user && (string) ($_SESSION['login_mode'] ?? '') === 'pin';
+$isPinLogin = $isTechnicalShopfloorShell || ($user && (string) ($_SESSION['login_mode'] ?? '') === 'pin');
 
 if ($user && !isset($navbarClockControl)) {
     // Keep navbar query variables isolated from the page that includes this partial.
@@ -125,7 +126,7 @@ $isCurrentFile = static function ($file) use ($currentFile) {
 $isCurrentGroup = static function (array $files) use ($currentFile) {
     return in_array($currentFile, $files, true);
 };
-$gtHasAuthenticatedShell = !empty($user);
+$gtHasAuthenticatedShell = !empty($user) || $isTechnicalShopfloorShell;
 $resolvedBodyClass = trim('gt-body ' . (isset($bodyClass) ? (string) $bodyClass : 'bg-light') . ($gtHasAuthenticatedShell ? ' gt-authenticated' : ' gt-guest') . ($isPinLogin ? ' gt-pin-login' : ''));
 
 header('Content-Type: text/html; charset=UTF-8');
@@ -148,7 +149,7 @@ header('Content-Type: text/html; charset=UTF-8');
 <?php if (app_config('env') === 'test'): ?>
 <div class="alert alert-warning rounded-0 text-center fw-bold mb-0 py-2" role="status">AMBIENTE DE TESTE — emails, tarefas automáticas e integrações externas desativados</div>
 <?php endif; ?>
-<?php if ($user): ?>
+<?php if ($gtHasAuthenticatedShell): ?>
 <div class="gt-app-shell<?= $isPinLogin ? ' gt-pin-session' : '' ?>">
     <?php if (!$isPinLogin): ?>
     <aside class="gt-sidebar" id="gtSidebar" aria-label="Navegação principal">
@@ -309,14 +310,16 @@ header('Content-Type: text/html; charset=UTF-8');
             <?php endif; ?>
             <?php if (!empty($showProductionLabelShortcuts)): ?>
                 <div class="d-flex gap-2 me-auto shopfloor-header-shortcuts" role="group" aria-label="Atalhos do Shopfloor">
-                    <?php if ($currentFile === 'shopfloor.php' && isset($selectedWorkCenter)): ?>
+                    <?php if ($currentFile === 'shopfloor.php' && (isset($selectedWorkCenter) || $isTechnicalShopfloorShell)): ?>
                         <button type="button" class="btn btn-sm <?= $selectedWorkCenter ? 'btn-outline-primary' : 'btn-warning' ?> fw-semibold" data-bs-toggle="modal" data-bs-target="#workCenterModal" aria-label="<?= h($selectedWorkCenter ? 'Alterar centro de trabalho: ' . (string) $selectedWorkCenter['code'] . ' · ' . (string) $selectedWorkCenter['name'] : 'Escolher centro de trabalho') ?>" title="<?= h($selectedWorkCenter ? (string) $selectedWorkCenter['code'] . ' · ' . (string) $selectedWorkCenter['name'] : 'Escolher centro de trabalho') ?>">
                             <i class="bi bi-geo-alt-fill" aria-hidden="true"></i>
                         </button>
                     <?php endif; ?>
+                    <?php if (!$isTechnicalShopfloorShell): ?>
                     <button type="button" class="btn btn-sm btn-warning fw-semibold" data-bs-toggle="modal" data-bs-target="#productionLabelModal" aria-label="Etiquetas" title="Etiquetas">
                         <i class="bi bi-tags-fill" aria-hidden="true"></i>
                     </button>
+                    <?php endif; ?>
                     <?php if (function_exists('gt_erp_user_can') && $user && gt_erp_user_can($pdo,$user,'ink.prepare')): ?>
                         <a class="btn btn-sm btn-warning fw-semibold" href="colorimetry.php" data-ink-open title="Tintas / Cores" aria-label="Tintas / Cores"><i class="bi bi-palette-fill" aria-hidden="true"></i></a>
                     <?php endif; ?>
@@ -365,10 +368,10 @@ header('Content-Type: text/html; charset=UTF-8');
                         <span><?= $activeBreak ? 'Terminar pausa/paragem' : 'Iniciar pausa/paragem' ?></span>
                     </button>
                 <?php endif; ?>
-                <?php if ($currentFile === 'shopfloor.php' && $user): ?>
+                <?php if ($currentFile === 'shopfloor.php' && ($user || $isTechnicalShopfloorShell)): ?>
                     <div class="shopfloor-user-identity" aria-label="Utilizador atual">
                         <i class="bi bi-person-circle" aria-hidden="true"></i>
-                        <span><?= h($shopfloorUserLabel) ?></span>
+                        <span><?= h($isTechnicalShopfloorShell ? ShopfloorBot::NAME : $shopfloorUserLabel) ?></span>
                     </div>
                     <a class="btn btn-sm btn-outline-secondary shopfloor-switch-user" href="logout.php?next=pin" aria-label="Trocar de utilizador" title="Trocar de utilizador">
                         <i class="bi bi-person-gear" aria-hidden="true"></i>

@@ -143,7 +143,11 @@ require __DIR__ . '/partials/header.php';
                             <td><?= h((string) $log['created_at']) ?></td>
                             <td><code><?= h((string) $log['event_type']) ?></code></td>
                             <td>
-                                <?php if (!empty($log['user_name'])): ?>
+                                <?php $context = json_decode((string) $log['context_json'], true); ?>
+                                <?php if (($context['actor_type'] ?? '') === 'technical_account'): ?>
+                                    <strong><?= h(ShopfloorBot::NAME) ?></strong><br>
+                                    <span class="small text-muted">Conta técnica</span>
+                                <?php elseif (!empty($log['user_name'])): ?>
                                     <strong><?= h((string) $log['user_name']) ?></strong><br>
                                     <span class="small text-muted"><?= h((string) $log['user_email']) ?></span>
                                 <?php else: ?>

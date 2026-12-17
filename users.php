@@ -1286,6 +1286,7 @@ $departmentNameOptions = $pdo->query('SELECT DISTINCT department FROM users WHER
 $pageTitle = 'Utilizadores';
 require __DIR__ . '/partials/header.php';
 ?>
+<div class="mb-3"><a class="btn btn-outline-primary" href="shopfloor_bot_settings.php">Configurar Bot de Shopfloor</a></div>
 <a href="dashboard.php" class="btn btn-link px-0">&larr; Voltar à dashboard</a>
 
 <div class="card shadow-sm soft-card">

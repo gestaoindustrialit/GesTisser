@@ -10,7 +10,12 @@ if (is_logged_in()) {
     redirect('logout.php');
 }
 
+if (ShopfloorBot::sessionAccount($pdo)) {
+    redirect('shopfloor.php');
+}
+
 $error = null;
+$botLogin = ($_GET['mode'] ?? '') === 'bot';
 $rememberedEmail = trim((string) ($_COOKIE['gestisser_remembered_email'] ?? ''));
 if ($rememberedEmail !== '' && filter_var($rememberedEmail, FILTER_VALIDATE_EMAIL) === false) {
     $rememberedEmail = '';
@@ -24,7 +29,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (string) ($_POST['pin_entry'] ?? ''
 // Shared Shopfloor terminals return directly to the keypad when an operator
 // changes user. Use an active PIN-enabled account only as the login gateway;
 // the PIN itself still identifies the actual employee below.
-if ($directPinLogin && $email === '') {
+if (!$botLogin && $directPinLogin && $email === '') {
     $pinGatewayStmt = $pdo->query(
         'SELECT email FROM users
          WHERE is_active = 1
@@ -39,7 +44,7 @@ if ($directPinLogin && $email === '') {
 $rememberLogin = $_SERVER['REQUEST_METHOD'] === 'POST'
     ? isset($_POST['remember_login'])
     : $rememberedEmail !== '';
-$loginMode = $directPinLogin ? 'pin' : 'identify';
+$loginMode = $botLogin || $directPinLogin ? 'pin' : 'identify';
 $pendingUser = null;
 $requestIp = (string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
 
@@ -85,7 +90,27 @@ function update_remembered_login(string $email, bool $remember)
     setcookie('gestisser_remembered_email', $value, $expiresAt, '/; SameSite=Lax', '', $isSecure, true);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $botLogin) {
+    validate_csrf_or_abort(true);
+    $identifier = ShopfloorBot::LOGIN_IDENTIFIER;
+    if (RateLimiter::tooManyLoginAttempts($pdo, $identifier, $requestIp)) {
+        $error = 'Demasiadas tentativas de login. Tente novamente em 15 minutos.';
+    } else {
+        $account = ShopfloorBot::account($pdo);
+        $pin = (string) ($_POST['pin'] ?? '');
+        $accepted = (int) $account['is_active'] === 1
+            && preg_match('/\A[0-9]{6}\z/', $pin)
+            && password_verify($pin, (string) $account['pin_code_hash']);
+        RateLimiter::recordLoginAttempt($pdo, $identifier, $requestIp, (bool) $accepted);
+        if ($accepted) {
+            ShopfloorBot::audit($pdo, 'shopfloor.bot.login');
+            session_regenerate_id(true);
+            $_SESSION = ['shopfloor_bot_version' => (int) $account['session_version']];
+            redirect('shopfloor.php');
+        }
+        $error = 'PIN inválido.';
+    }
+} elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
     validate_csrf_or_abort(true);
     $action = trim((string) ($_POST['action'] ?? 'identify_user'));
     $identifier = strtolower($email !== '' ? $email : 'unknown');
@@ -205,7 +230,7 @@ require __DIR__ . '/partials/header.php';
                     <?php elseif ($hasLightLogo): ?>
                         <img src="<?= h($logoLight) ?>" alt="Logótipo empresa" class="auth-logo mb-3">
                     <?php endif; ?>
-                    <h1 class="h4 mb-1">Entrar</h1>
+                    <h1 class="h4 mb-1"><?= $botLogin ? h(ShopfloorBot::NAME) : 'Entrar' ?></h1>
                     <p class="text-secondary small mb-0">Bem-vindo de volta ao GesTisser.</p>
                 </div>
 
@@ -262,12 +287,14 @@ require __DIR__ . '/partials/header.php';
                     </form>
                     <div class="text-center mt-3"><a href="login.php" class="small">Trocar de utilizador</a></div>
                 <?php else: ?>
-                    <form method="post" class="vstack gap-3" id="pinLoginForm">
+                    <form method="post" action="<?= $botLogin ? 'login.php?mode=bot' : '' ?>" class="vstack gap-3" id="pinLoginForm">
                         <?= csrf_input() ?>
                         <input type="hidden" name="action" value="login_pin">
-                        <?php if ($directPinLogin): ?><input type="hidden" name="pin_entry" value="1"><?php endif; ?>
-                        <input type="hidden" name="email" value="<?= h((string) $email) ?>">
-                        <?php if ($rememberLogin): ?><input type="hidden" name="remember_login" value="1"><?php endif; ?>
+                        <?php if (!$botLogin): ?>
+                            <?php if ($directPinLogin): ?><input type="hidden" name="pin_entry" value="1"><?php endif; ?>
+                            <input type="hidden" name="email" value="<?= h((string) $email) ?>">
+                            <?php if ($rememberLogin): ?><input type="hidden" name="remember_login" value="1"><?php endif; ?>
+                        <?php endif; ?>
                         <input type="password" class="form-control form-control-lg text-center" name="pin" id="pinInput" inputmode="numeric" pattern="\d{6}" maxlength="6" placeholder="PIN de 6 dígitos" readonly required>
                         <div class="d-grid gap-2" style="grid-template-columns: repeat(3, 1fr); display:grid;">
                             <?php for ($digit = 1; $digit <= 9; $digit++): ?>
@@ -294,6 +321,9 @@ require __DIR__ . '/partials/header.php';
                             });
                         })();
                     </script>
+                <?php endif; ?>
+                <?php if (!$botLogin && (int) ShopfloorBot::account($pdo)['is_active'] === 1): ?>
+                    <div class="text-center mt-3"><a href="login.php?mode=bot">Entrar como Bot de Shopfloor</a></div>
                 <?php endif; ?>
 
             </div>

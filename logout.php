@@ -11,6 +11,9 @@ if ($logoutUserId) {
     log_app_event($pdo, $logoutUserId, 'auth.logout', 'Sessão terminada pelo utilizador.');
     AuditLog::write($pdo, $logoutUserId, 'auth.logout');
 }
+if (ShopfloorBot::sessionAccount($pdo)) {
+    ShopfloorBot::audit($pdo, 'shopfloor.bot.logout');
+}
 $_SESSION = [];
 if (ini_get('session.use_cookies')) {
     $params = session_get_cookie_params();
