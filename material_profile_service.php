@@ -44,7 +44,7 @@ final class MaterialProfile
     }
     public function material(int $id)
     {
-        $rows = $this->rows('SELECT r.*,u.code unit_code,s.name supplier_name,s.code supplier_code,t.name type_name,f.description feature_name,c.name color_name,c.code color_code,i.name ink_name FROM erp_raw_materials r LEFT JOIN erp_units u ON u.id=r.primary_unit_id LEFT JOIN erp_suppliers s ON s.id=r.preferred_supplier_id LEFT JOIN erp_material_types t ON t.id=r.material_type_id LEFT JOIN erp_material_features f ON f.id=r.material_feature_id LEFT JOIN erp_colors c ON c.id=r.color_id LEFT JOIN erp_ink_types i ON i.id=r.ink_type_id WHERE r.id=?', [$id]);
+        $rows = $this->rows('SELECT r.*,u.code unit_code,su.code secondary_unit_code,w.code warehouse_code,l.code location_code,s.name supplier_name,s.code supplier_code,t.name type_name,f.description feature_name,c.name color_name,c.code color_code,i.name ink_name FROM erp_raw_materials r LEFT JOIN erp_units u ON u.id=r.primary_unit_id LEFT JOIN erp_units su ON su.id=r.secondary_unit_id LEFT JOIN erp_warehouses w ON w.id=r.standard_warehouse_id LEFT JOIN erp_locations l ON l.id=r.preferred_location_id LEFT JOIN erp_suppliers s ON s.id=r.preferred_supplier_id LEFT JOIN erp_material_types t ON t.id=r.material_type_id LEFT JOIN erp_material_features f ON f.id=r.material_feature_id LEFT JOIN erp_colors c ON c.id=r.color_id LEFT JOIN erp_ink_types i ON i.id=r.ink_type_id WHERE r.id=?', [$id]);
         return $rows ? $rows[0] : null;
     }
     private function period(string $field, array $filters, array &$params): string
@@ -111,7 +111,7 @@ final class MaterialProfile
                 $sql = 'SELECT movement_date,movement_number,quantity,unit_cost,total_cost,source_type FROM erp_stock_movements WHERE item_type="raw_material" AND item_id=? AND movement_type="Entrada"';
                 $date = 'movement_date'; $search = 'movement_number'; $order = 'movement_date DESC,id DESC'; break;
             case 'documents':
-                $sql = 'SELECT title,document_type,version,valid_until,status,notes FROM erp_product_documents WHERE entity_type="raw_material" AND entity_id=?';
+                $sql = 'SELECT id,title,document_type,version,valid_until,status,notes,file_url FROM erp_product_documents WHERE entity_type="raw_material" AND entity_id=?';
                 $search = 'title||" "||document_type'; $order = 'created_at DESC,id DESC'; break;
             default: throw new InvalidArgumentException('Secção inválida.');
         }
