@@ -83,6 +83,7 @@ def run(root, port, db, env):
     check(read(db, "SELECT is_active, pin_code_hash FROM shopfloor_technical_accounts") == [(0, None)],
           "Migração deixa a conta desativada e sem PIN")
 
+    admin.request("shopfloor.php")
     with sqlite3.connect(db) as conn:
         conn.executescript("""
             PRAGMA foreign_keys=ON;
@@ -93,6 +94,10 @@ def run(root, port, db, env):
             UPDATE erp_operations SET requires_quality=1 WHERE id=103;
             INSERT INTO erp_products(id,code,description) VALUES (101,'F-PROD','Produto teste');
             INSERT INTO erp_machines(id,code,name) VALUES (101,'M-BOT','Máquina de teste');
+            INSERT INTO erp_machines(id,code,name) VALUES (102,'M-ALT','Outra máquina');
+            INSERT INTO erp_machine_attachments(id,machine_id,original_name,file_path) VALUES
+                (101,101,'Teste.pdf','storage/uploads/machines/test.pdf'),
+                (102,102,'Outro.pdf','storage/uploads/machines/test.pdf');
             INSERT INTO erp_work_centers(id,code,name,machine_id) VALUES (101,'P-BOT','Posto de teste',101),
                 (102,'P-ALT','Posto alternativo',NULL);
             INSERT INTO erp_production_orders(id,order_number,product_id,planned_quantity) VALUES (101,'OF-BOT',101,20);
@@ -117,6 +122,15 @@ def run(root, port, db, env):
     employee_login(normal, "operador@example.invalid")
     _, shopfloor, _ = normal.request("shopfloor.php")
     normal.request("shopfloor.php", dict(_token=csrf(shopfloor), action="select_work_center", work_center_id=101))
+    document = root / "storage/uploads/machines/test.pdf"
+    document.parent.mkdir(parents=True, exist_ok=True)
+    document.write_bytes(b"%PDF-1.4")
+    _, page, _ = normal.request("shopfloor.php")
+    check('data-bs-target="#machineDocsModal"' in page and 'id="machineDocsModal"' in page
+          and "Teste.pdf" in page and "Outro.pdf" not in page, "Atalho e documentos do posto selecionado")
+    check(normal.request("shopfloor.php?machine_document=101")[:2] == (200, "%PDF-1.4")
+          and normal.request("shopfloor.php?machine_document=102")[0] == 404,
+          "Operador só pode abrir documentos da máquina do posto")
     status, body, _ = normal.request("shopfloor.php", dict(
         _token=csrf(shopfloor), action="start_of_operation", po_operation_id=101, technical_account_id=1,
     ))
@@ -144,6 +158,8 @@ def run(root, port, db, env):
         return bot.request("shopfloor.php", dict(_token=bot_token, action=name, **kwargs))
 
     status, body, _ = action("select_work_center", work_center_id=101)
+    check("machineDocsModal" not in body and bot.request("shopfloor.php?machine_document=101")[0] == 403,
+          "Conta técnica sem acesso à documentação")
     check(status == 200 and 'data-of-picker-form' in body and 'shopfloor-operation-grid' in body
           and 'shopfloor-operation-form-101' in body and 'Apenas acompanhamento' in body
           and 'shopfloor-operation-form-102' not in body and 'shopfloor-operation-form-103' not in body,

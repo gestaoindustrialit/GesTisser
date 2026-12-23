@@ -51,6 +51,53 @@ if (!$isAdmin && !in_array($profile, ['Utilizador', 'Produção', 'Chefias', 'RH
     exit('Acesso reservado aos perfis Utilizador, Produção, Chefias e RH.');
 }
 
+// Serve only attachments for the active workstation under the Shopfloor access check.
+if ($isBot && isset($_GET['machine_document'])) {
+    http_response_code(403);
+    exit('Ação indisponível para a conta técnica.');
+}
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['machine_document'])) {
+    require_once __DIR__ . '/app/Services/MachineAttachment.php';
+    $attachmentId = filter_input(INPUT_GET, 'machine_document', FILTER_VALIDATE_INT);
+    if (!$attachmentId || $attachmentId < 1) {
+        http_response_code(404);
+        exit('Documento não encontrado.');
+    }
+
+    $stmt = $pdo->prepare(
+        'SELECT a.* FROM erp_machine_attachments a '
+        . 'INNER JOIN erp_machines m ON m.id = a.machine_id '
+        . 'INNER JOIN erp_work_centers wc ON wc.machine_id = m.id AND wc.is_active = 1 '
+        . 'WHERE wc.id = ? AND a.id = ? AND a.deleted_at IS NULL AND m.deleted_at IS NULL LIMIT 1'
+    );
+    $stmt->execute([(int) ($_SESSION['shopfloor_work_center_id'] ?? 0), $attachmentId]);
+    $attachment = $stmt->fetch(PDO::FETCH_ASSOC);
+    $absolutePath = $attachment
+        ? gt_machine_attachment_path(__DIR__, (string) ($attachment['file_path'] ?? ''))
+        : '';
+
+    if (!$attachment || $absolutePath === '') {
+        http_response_code(404);
+        exit('Documento não encontrado.');
+    }
+
+    $mime = gt_machine_attachment_mime($absolutePath, (string) ($attachment['original_name'] ?? ''));
+    if ($mime === '') {
+        $mime = 'application/octet-stream';
+    }
+    $fileName = trim((string) ($attachment['original_name'] ?? 'documento')) ?: 'documento';
+    $asciiName = preg_replace('/[^A-Za-z0-9._-]/', '_', $fileName) ?: 'documento';
+
+    session_write_close();
+    header('Content-Type: ' . $mime);
+    header('Content-Length: ' . (string) filesize($absolutePath));
+    header('Content-Disposition: inline; filename="' . $asciiName . '"; filename*=UTF-8\'\'' . rawurlencode($fileName));
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store, max-age=0');
+    readfile($absolutePath);
+    exit;
+}
+
 $flashSuccess = null;
 $flashError = null;
 $showClockEntryRequiredModal = false;
@@ -1334,6 +1381,25 @@ if ($selectedOfId > 0 && (!$isBot || $selectedOf !== null)) {
     }
 }
 
+$docsMachine = null;
+$machineDocuments = [];
+$machineManual = '';
+if (!$isBot && $selectedWorkCenterMachineId > 0 && (int) $selectedWorkCenter['is_active'] === 1) {
+    $docsStmt = $pdo->prepare('SELECT id, code, name, manual_url FROM erp_machines WHERE id = ? AND deleted_at IS NULL');
+    $docsStmt->execute([$selectedWorkCenterMachineId]);
+    $docsMachine = $docsStmt->fetch(PDO::FETCH_ASSOC);
+    $docsStmt->closeCursor();
+    if ($docsMachine) {
+        $manualUrl = trim((string) $docsMachine['manual_url']);
+        if (filter_var($manualUrl, FILTER_VALIDATE_URL) && preg_match('~^https?://~i', $manualUrl)) {
+            $machineManual = $manualUrl;
+        }
+        $docsStmt = $pdo->prepare('SELECT id, original_name FROM erp_machine_attachments WHERE machine_id = ? AND deleted_at IS NULL ORDER BY original_name COLLATE NOCASE');
+        $docsStmt->execute([$selectedWorkCenterMachineId]);
+        $machineDocuments = $docsStmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+}
+
 $pageTitle = 'Shopfloor';
 $bodyClass = 'shopfloor-body';
 $showProductionLabelShortcuts = true;
@@ -1443,6 +1509,80 @@ if (($_SESSION['login_mode'] ?? '') === 'pin'): ?>
         </div><div class="modal-footer"><button class="btn btn-outline-primary btn-lg" name="mode" value="preview"><i class="bi bi-eye me-1"></i>Pré-visualizar</button><button class="btn btn-primary btn-lg" name="mode" value="print"><i class="bi bi-printer me-1"></i>Imprimir</button></div>
       </form></div></div>
     </div>
+    <?php endif; ?>
+
+    <?php if ($selectedWorkCenter): ?>
+    <div class="modal fade" id="machineDocsModal" tabindex="-1" aria-labelledby="machineDocsTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="btn btn-outline-primary me-3" hidden id="docsBack">‹ Lista</button>
+                    <h2 class="modal-title text-truncate fs-5" id="machineDocsTitle">Documentação da máquina</h2>
+                    <div id="docsControls" hidden>
+                        <button type="button" class="btn" aria-label="Página anterior">‹</button>
+                        <span aria-live="polite"></span>
+                        <button type="button" class="btn" aria-label="Página seguinte">›</button>
+                        <button type="button" class="btn" aria-label="Reduzir">−</button>
+                        <button type="button" class="btn" id="docsFit" title="Ajustar à janela" aria-label="Ajustar à janela">100%</button>
+                        <button type="button" class="btn" aria-label="Ampliar">+</button>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-secondary">Posto · <?= h($selectedWorkCenter['code'] . ' · ' . $selectedWorkCenter['name']) ?></p>
+                    <?php if (!$docsMachine): ?>
+                        <p class="mb-0">Não há máquina disponível para este posto.</p>
+                    <?php else: ?>
+                        <p class="fw-semibold"><?= h($docsMachine['code'] . ' · ' . $docsMachine['name']) ?></p>
+                        <div class="list-group">
+                            <?php if ($machineManual !== ''): ?>
+                                <button type="button" class="list-group-item text-start list-group-item-action py-3" data-manual data-source="<?= h($machineManual) ?>"><i class="bi bi-book me-2"></i>Manual da máquina</button>
+                            <?php endif; ?>
+                            <?php foreach ($machineDocuments as $machineDocument): ?>
+                                <button type="button" class="list-group-item text-start list-group-item-action py-3 text-break" data-source="shopfloor.php?machine_document=<?= (int) $machineDocument['id'] ?>"><i class="bi bi-file-earmark-text me-2"></i><?= h($machineDocument['original_name']) ?></button>
+                            <?php endforeach; ?>
+                        </div>
+                        <?php if (!$machineDocuments && $machineManual === ''): ?>
+                            <p class="mb-0">Esta máquina ainda não tem documentação.</p>
+                        <?php endif; ?>
+                    <?php endif; ?>
+                </div>
+                <section id="docsPreview" hidden class="flex-grow-1 overflow-hidden">
+                    <div class="d-flex flex-column h-100">
+                        <div id="docsStage" class="flex-grow-1 overflow-auto text-center" role="region" aria-label="Pré-visualização"></div>
+                    </div>
+                </section>
+            </div>
+        </div>
+    </div>
+    <style>
+        #machineDocsModal { padding: 0 !important; }
+        #machineDocsModal .modal-fullscreen { width: 100%; max-width: none; margin: 0; height: 100%; }
+        #machineDocsModal .modal-fullscreen .modal-content { height: 100%; max-height: 100%; border: none; border-radius: 0; }
+        #machineDocsModal .modal-fullscreen .modal-header {
+            background: #142d46; color: white; border: 0; border-radius: 0;
+            gap: 12px; padding: 10px 16px; flex-wrap: wrap;
+        }
+        #machineDocsModal .modal-fullscreen h2 { flex: 1; min-width: 0; font-size: 1rem !important; color: inherit; }
+        #machineDocsModal .modal-fullscreen .btn-close { filter: invert(1); opacity: 1; margin: 0; padding: 15px; }
+        #machineDocsModal .btn { min-width: 46px; min-height: 46px; color: white; border: none; font-size: 1.4rem; line-height: 1; }
+        #machineDocsModal #docsBack { white-space: nowrap; background: #286ca2; font-size: 1rem; }
+        #docsControls:not([hidden]) { display: flex; align-items: center; background: #0c2036; border-radius: 12px; font-variant-numeric: tabular-nums; }
+        #docsControls span { min-width: 56px; text-align: center; }
+        #docsControls button[aria-label="Reduzir"] { box-shadow: -1px 0 #39506a; }
+        #machineDocsModal #docsFit { font-size: .95rem; min-width: 68px; color: #a7dafa; }
+        #machineDocsModal .btn:hover { background: #335573; }
+        #machineDocsModal .btn:disabled { opacity: .4; }
+        #docsStage { display: flex; background: #dce5ee; overscroll-behavior: contain; }
+        #docsStage canvas, #docsStage img { flex: none; display: block; margin: auto; max-width: none; box-shadow: 0 3px 14px #162d4829; }
+        #docsStage img { height: 100%; object-fit: contain; }
+        @media (max-width: 740px) {
+            #docsControls { order: 4; margin: auto; }
+            #machineDocsModal .modal-fullscreen .modal-header { padding: 6px; gap: 6px; }
+            #machineDocsModal .modal-fullscreen h2 { flex-basis: calc(100% - 180px); }
+        }
+    </style>
+    <script defer src="assets/machine-preview.js?v=5"></script>
     <?php endif; ?>
 
     <?php endif; ?>
