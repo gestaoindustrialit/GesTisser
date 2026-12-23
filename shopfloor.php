@@ -1385,18 +1385,23 @@ $docsMachine = null;
 $machineDocuments = [];
 $machineManual = '';
 if (!$isBot && $selectedWorkCenterMachineId > 0 && (int) $selectedWorkCenter['is_active'] === 1) {
-    $docsStmt = $pdo->prepare('SELECT id, code, name, manual_url FROM erp_machines WHERE id = ? AND deleted_at IS NULL');
-    $docsStmt->execute([$selectedWorkCenterMachineId]);
-    $docsMachine = $docsStmt->fetch(PDO::FETCH_ASSOC);
-    $docsStmt->closeCursor();
-    if ($docsMachine) {
-        $manualUrl = trim((string) $docsMachine['manual_url']);
-        if (filter_var($manualUrl, FILTER_VALIDATE_URL) && preg_match('~^https?://~i', $manualUrl)) {
-            $machineManual = $manualUrl;
-        }
-        $docsStmt = $pdo->prepare('SELECT id, original_name FROM erp_machine_attachments WHERE machine_id = ? AND deleted_at IS NULL ORDER BY original_name COLLATE NOCASE');
+    try {
+        $docsStmt = $pdo->prepare('SELECT * FROM erp_machines WHERE id = ? AND deleted_at IS NULL');
         $docsStmt->execute([$selectedWorkCenterMachineId]);
-        $machineDocuments = $docsStmt->fetchAll(PDO::FETCH_ASSOC);
+        $docsMachine = $docsStmt->fetch(PDO::FETCH_ASSOC);
+        $docsStmt->closeCursor();
+        if ($docsMachine) {
+            $manualUrl = trim((string) ($docsMachine['manual_url'] ?? ''));
+            if (filter_var($manualUrl, FILTER_VALIDATE_URL) && preg_match('~^https?://~i', $manualUrl)) {
+                $machineManual = $manualUrl;
+            }
+            $docsStmt = $pdo->prepare('SELECT id, original_name FROM erp_machine_attachments WHERE machine_id = ? AND deleted_at IS NULL ORDER BY original_name COLLATE NOCASE');
+            $docsStmt->execute([$selectedWorkCenterMachineId]);
+            $machineDocuments = $docsStmt->fetchAll(PDO::FETCH_ASSOC);
+        }
+    } catch (PDOException $error) {
+        $machineDocsUnavailable = true;
+        taskforce_log_bootstrap_error('[Shopfloor] Documentação da máquina: ' . $error->getMessage());
     }
 }
 
@@ -1530,7 +1535,9 @@ if (($_SESSION['login_mode'] ?? '') === 'pin'): ?>
                 </div>
                 <div class="modal-body">
                     <p class="small text-secondary">Posto · <?= h($selectedWorkCenter['code'] . ' · ' . $selectedWorkCenter['name']) ?></p>
-                    <?php if (!$docsMachine): ?>
+                    <?php if (!empty($machineDocsUnavailable)): ?>
+                        <p class="mb-0">Não foi possível consultar a documentação desta máquina.</p>
+                    <?php elseif (!$docsMachine): ?>
                         <p class="mb-0">Não há máquina disponível para este posto.</p>
                     <?php else: ?>
                         <p class="fw-semibold"><?= h($docsMachine['code'] . ' · ' . $docsMachine['name']) ?></p>
