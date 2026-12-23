@@ -1,9 +1,33 @@
 <?php
-require_once __DIR__ . '/helpers.php';
-require_login();
+function break_database_busy(PDOException $error): bool
+{
+    // SQLite extended result codes retain SQLITE_BUSY (5) or SQLITE_LOCKED (6) in the low byte.
+    return in_array(((int) ($error->errorInfo[1] ?? 0)) & 255, [5, 6], true);
+}
 
-$userId = (int) $_SESSION['user_id'];
-$user = current_user($pdo);
+try {
+    require_once __DIR__ . '/helpers.php';
+    require_login();
+    $userId = (int) $_SESSION['user_id'];
+    $user = current_user($pdo);
+} catch (PDOException $error) {
+    // Bootstrap also writes to SQLite, before the form can be processed.
+    if (!break_database_busy($error)) {
+        throw $error;
+    }
+    http_response_code(503);
+    header('Content-Type: text/html; charset=utf-8');
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        echo '<p>A base de dados está ocupada. A alteração não foi guardada.</p>';
+    } else {
+        if (isset($_SESSION['break_admin_success'])) {
+            echo '<p>A alteração foi guardada.</p>';
+        }
+        echo '<p>A base de dados está ocupada. Não foi possível abrir a lista de pausas.</p>';
+    }
+    exit('<a href="shopfloor_break_reasons.php">Voltar à lista</a>');
+}
+
 $isAdmin = (int) ($user['is_admin'] ?? 0) === 1;
 $isRh = (string) ($user['access_profile'] ?? '') === 'RH';
 
@@ -12,7 +36,8 @@ if (!$isAdmin && !$isRh) {
     exit('Acesso reservado a administradores e RH.');
 }
 
-$flashSuccess = null;
+$flashSuccess = $_SERVER['REQUEST_METHOD'] === 'GET' ? ($_SESSION['break_admin_success'] ?? null) : null;
+unset($_SESSION['break_admin_success']);
 $flashError = null;
 
 function normalize_break_timestamp(string $value): string
@@ -41,132 +66,153 @@ function break_duration_to_seconds(string $duration): int
     return max(0, ($minutes * 60) + $seconds);
 }
 
+function save_shopfloor_break_types(PDO $pdo, array $form, int $userId): string
+{
+    $rows = $form['rows'] ?? [];
+    if (!is_array($rows)) {
+        $rows = [];
+    }
+
+    $saveTypeStmt = $pdo->prepare('UPDATE shopfloor_break_reasons SET code = ?, label = ?, notes = ?, planned_seconds = ?, break_type = ?, requires_comment = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?');
+    foreach ($rows as $rowId => $rowData) {
+        if (!is_array($rowData)) {
+            continue;
+        }
+
+        $id = (int) $rowId;
+        $code = strtoupper(trim((string) ($rowData['code'] ?? '')));
+        $label = trim((string) ($rowData['label'] ?? ''));
+        if ($id <= 0 || $code === '' || $label === '') {
+            continue;
+        }
+
+        $breakType = trim((string) ($rowData['break_type'] ?? 'Pausa'));
+        if (!in_array($breakType, ['Pausa', 'Paragem'], true)) {
+            $breakType = 'Pausa';
+        }
+
+        $saveTypeStmt->execute([
+            $code,
+            $label,
+            trim((string) ($rowData['notes'] ?? '')) ?: null,
+            break_duration_to_seconds((string) ($rowData['planned_duration'] ?? '00:00')),
+            $breakType,
+            isset($rowData['requires_comment']) ? 1 : 0,
+            isset($rowData['is_active']) ? 1 : 0,
+            $id,
+        ]);
+    }
+
+    $newCode = strtoupper(trim((string) ($form['new']['code'] ?? '')));
+    $newLabel = trim((string) ($form['new']['label'] ?? ''));
+    if ($newCode !== '' && $newLabel !== '') {
+        $newType = trim((string) ($form['new']['break_type'] ?? 'Pausa'));
+        if (!in_array($newType, ['Pausa', 'Paragem'], true)) {
+            $newType = 'Pausa';
+        }
+
+        $insertTypeStmt = $pdo->prepare('INSERT INTO shopfloor_break_reasons(code, label, notes, planned_seconds, break_type, requires_comment, is_active, created_by) VALUES (?, ?, ?, ?, ?, ?, 1, ?)');
+        $insertTypeStmt->execute([
+            $newCode,
+            $newLabel,
+            trim((string) ($form['new']['notes'] ?? '')) ?: null,
+            break_duration_to_seconds((string) ($form['new']['planned_duration'] ?? '00:00')),
+            $newType,
+            isset($form['new']['requires_comment']) ? 1 : 0,
+            $userId,
+        ]);
+    }
+
+    return 'Tipos de pausa/paragem guardados com sucesso.';
+}
+
+function change_shopfloor_break_entry(PDO $pdo, string $action, array $form): string
+{
+    $entryId = (int) ($form['entry_id'] ?? 0);
+    if ($action !== 'create_entry' && $entryId <= 0) {
+        throw new InvalidArgumentException('Selecione um registo válido.');
+    }
+    if ($action === 'delete_entry') {
+        $delete = $pdo->prepare('DELETE FROM shopfloor_break_entries WHERE id = ?');
+        $delete->execute([$entryId]);
+        if (!$delete->rowCount()) {
+            throw new InvalidArgumentException('O registo já não existe.');
+        }
+        return 'Registo removido com sucesso.';
+    }
+
+    $targetUserId = (int) ($form['user_id'] ?? 0);
+    $reasonId = (int) ($form['break_reason_id'] ?? 0);
+    $startAt = normalize_break_timestamp(trim((string) ($form['started_at'] ?? '')));
+    $endAtRaw = trim((string) ($form['ended_at'] ?? ''));
+    $endAt = $endAtRaw !== '' ? normalize_break_timestamp($endAtRaw) : null;
+    $comment = trim((string) ($form['comment'] ?? ''));
+
+    $reasonStmt = $pdo->prepare('SELECT break_type, requires_comment FROM shopfloor_break_reasons WHERE id = ?');
+    $reasonStmt->execute([$reasonId]);
+    $reason = $reasonStmt->fetch(PDO::FETCH_ASSOC);
+    $reasonStmt->closeCursor();
+
+    if ($targetUserId <= 0 || !$reason || $startAt === '') {
+        throw new InvalidArgumentException('Preencha utilizador, tipo e data de início.');
+    }
+    if ((int) $reason['requires_comment'] === 1 && $comment === '') {
+        throw new InvalidArgumentException('Este motivo exige comentário obrigatório.');
+    }
+    if ($endAt === '') {
+        throw new InvalidArgumentException('A data de fim é inválida.');
+    }
+    if ($endAt !== null && $endAt < $startAt) {
+        throw new InvalidArgumentException('A data de fim não pode ser anterior à data de início.');
+    }
+
+    $values = [$targetUserId, $reasonId, $reason['break_type'] ?? 'Pausa', $comment !== '' ? $comment : null, $startAt, $endAt];
+    if ($action === 'create_entry') {
+        $insert = $pdo->prepare('INSERT INTO shopfloor_break_entries(user_id, break_reason_id, break_type, comment, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)');
+        $insert->execute($values);
+        return 'Registo de pausa/paragem criado com sucesso.';
+    }
+
+    $values[] = $entryId;
+    $update = $pdo->prepare('UPDATE shopfloor_break_entries SET user_id = ?, break_reason_id = ?, break_type = ?, comment = ?, started_at = ?, ended_at = ? WHERE id = ?');
+    $update->execute($values);
+    if (!$update->rowCount()) {
+        throw new InvalidArgumentException('O registo já não existe.');
+    }
+    return 'Registo de pausa/paragem atualizado com sucesso.';
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = trim((string) ($_POST['action'] ?? ''));
-
-    if ($action === 'save_types') {
-        $rows = $_POST['rows'] ?? [];
-        if (!is_array($rows)) {
-            $rows = [];
-        }
-
-        $pdo->beginTransaction();
+    if (in_array($action, ['save_types', 'create_entry', 'update_entry', 'delete_entry'], true)) {
         try {
-            $saveTypeStmt = $pdo->prepare('UPDATE shopfloor_break_reasons SET code = ?, label = ?, notes = ?, planned_seconds = ?, break_type = ?, requires_comment = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?');
-            foreach ($rows as $rowId => $rowData) {
-                if (!is_array($rowData)) {
-                    continue;
-                }
-
-                $id = (int) $rowId;
-                $code = strtoupper(trim((string) ($rowData['code'] ?? '')));
-                $label = trim((string) ($rowData['label'] ?? ''));
-                if ($id <= 0 || $code === '' || $label === '') {
-                    continue;
-                }
-
-                $breakType = trim((string) ($rowData['break_type'] ?? 'Pausa'));
-                if (!in_array($breakType, ['Pausa', 'Paragem'], true)) {
-                    $breakType = 'Pausa';
-                }
-
-                $saveTypeStmt->execute([
-                    $code,
-                    $label,
-                    trim((string) ($rowData['notes'] ?? '')) ?: null,
-                    break_duration_to_seconds((string) ($rowData['planned_duration'] ?? '00:00')),
-                    $breakType,
-                    isset($rowData['requires_comment']) ? 1 : 0,
-                    isset($rowData['is_active']) ? 1 : 0,
-                    $id,
-                ]);
+            // Reserve the writer before reading the reason. A stale WAL snapshot cannot be upgraded.
+            $pdo->exec('BEGIN IMMEDIATE');
+            try {
+                $message = $action === 'save_types'
+                    ? save_shopfloor_break_types($pdo, $_POST, $userId)
+                    : change_shopfloor_break_entry($pdo, $action, $_POST);
+                $pdo->exec('COMMIT');
+            } catch (Throwable $error) {
+                // PHP 7.0 PDO does not track transactions opened via SQL.
+                $pdo->exec('ROLLBACK');
+                throw $error;
             }
 
-            $newCode = strtoupper(trim((string) ($_POST['new']['code'] ?? '')));
-            $newLabel = trim((string) ($_POST['new']['label'] ?? ''));
-            if ($newCode !== '' && $newLabel !== '') {
-                $newType = trim((string) ($_POST['new']['break_type'] ?? 'Pausa'));
-                if (!in_array($newType, ['Pausa', 'Paragem'], true)) {
-                    $newType = 'Pausa';
-                }
-
-                $insertTypeStmt = $pdo->prepare('INSERT INTO shopfloor_break_reasons(code, label, notes, planned_seconds, break_type, requires_comment, is_active, created_by) VALUES (?, ?, ?, ?, ?, ?, 1, ?)');
-                $insertTypeStmt->execute([
-                    $newCode,
-                    $newLabel,
-                    trim((string) ($_POST['new']['notes'] ?? '')) ?: null,
-                    break_duration_to_seconds((string) ($_POST['new']['planned_duration'] ?? '00:00')),
-                    $newType,
-                    isset($_POST['new']['requires_comment']) ? 1 : 0,
-                    $userId,
-                ]);
-            }
-
-            $pdo->commit();
-            $flashSuccess = 'Tipos de pausa/paragem guardados com sucesso.';
-        } catch (Throwable $exception) {
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
-            $flashError = 'Não foi possível guardar os tipos: ' . $exception->getMessage();
-        }
-    }
-
-    if ($action === 'create_entry' || $action === 'update_entry') {
-        $entryId = (int) ($_POST['entry_id'] ?? 0);
-        $targetUserId = (int) ($_POST['user_id'] ?? 0);
-        $reasonId = (int) ($_POST['break_reason_id'] ?? 0);
-        $startAt = normalize_break_timestamp(trim((string) ($_POST['started_at'] ?? '')));
-        $endAtRaw = trim((string) ($_POST['ended_at'] ?? ''));
-        $endAt = $endAtRaw !== '' ? normalize_break_timestamp($endAtRaw) : null;
-        $comment = trim((string) ($_POST['comment'] ?? ''));
-
-        $reasonStmt = $pdo->prepare('SELECT id, break_type, requires_comment FROM shopfloor_break_reasons WHERE id = ? LIMIT 1');
-        $reasonStmt->execute([$reasonId]);
-        $reason = $reasonStmt->fetch(PDO::FETCH_ASSOC) ?: null;
-
-        if ($targetUserId <= 0 || !$reason || $startAt === '') {
-            $flashError = 'Preencha utilizador, tipo e data de início.';
-        } elseif ((int) ($reason['requires_comment'] ?? 0) === 1 && $comment === '') {
-            $flashError = 'Este motivo exige comentário obrigatório.';
-        } elseif ($endAt === '') {
-            $flashError = 'A data de fim é inválida.';
-        } elseif ($endAt !== null && $endAt < $startAt) {
-            $flashError = 'A data de fim não pode ser anterior à data de início.';
-        } else {
-            if ($action === 'create_entry') {
-                $insertEntryStmt = $pdo->prepare('INSERT INTO shopfloor_break_entries(user_id, break_reason_id, break_type, comment, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)');
-                $insertEntryStmt->execute([
-                    $targetUserId,
-                    $reasonId,
-                    (string) ($reason['break_type'] ?? 'Pausa'),
-                    $comment !== '' ? $comment : null,
-                    $startAt,
-                    $endAt,
-                ]);
-                $flashSuccess = 'Registo de pausa/paragem criado com sucesso.';
+            $_SESSION['break_admin_success'] = $message;
+            $query = http_build_query($_GET);
+            header('Location: shopfloor_break_reasons.php' . ($query === '' ? '' : '?' . $query), true, 303);
+            exit;
+        } catch (InvalidArgumentException $error) {
+            $flashError = $error->getMessage();
+        } catch (PDOException $error) {
+            if (break_database_busy($error)) {
+                $flashError = 'A base de dados está ocupada. A alteração não foi guardada. Tente novamente.';
+            } elseif ($action === 'save_types' && (int) ($error->errorInfo[1] ?? 0) === 19) {
+                $flashError = 'Não foi possível guardar os tipos. Verifique se os códigos são únicos.';
             } else {
-                $updateEntryStmt = $pdo->prepare('UPDATE shopfloor_break_entries SET user_id = ?, break_reason_id = ?, break_type = ?, comment = ?, started_at = ?, ended_at = ? WHERE id = ?');
-                $updateEntryStmt->execute([
-                    $targetUserId,
-                    $reasonId,
-                    (string) ($reason['break_type'] ?? 'Pausa'),
-                    $comment !== '' ? $comment : null,
-                    $startAt,
-                    $endAt,
-                    $entryId,
-                ]);
-                $flashSuccess = 'Registo de pausa/paragem atualizado com sucesso.';
+                throw $error;
             }
-        }
-    }
-
-    if ($action === 'delete_entry') {
-        $entryId = (int) ($_POST['entry_id'] ?? 0);
-        if ($entryId > 0) {
-            $deleteEntryStmt = $pdo->prepare('DELETE FROM shopfloor_break_entries WHERE id = ?');
-            $deleteEntryStmt->execute([$entryId]);
-            $flashSuccess = 'Registo removido com sucesso.';
         }
     }
 }
@@ -230,6 +276,7 @@ if ($where) {
 $countStmt = $pdo->prepare($countSql);
 $countStmt->execute($params);
 $totalEntries = (int) $countStmt->fetchColumn();
+$countStmt->closeCursor();
 $totalPages = max(1, (int) ceil($totalEntries / $perPage));
 $currentPage = min($currentPage, $totalPages);
 $offset = ($currentPage - 1) * $perPage;
@@ -249,15 +296,15 @@ $bodyClass = 'bg-light';
 require __DIR__ . '/partials/header.php';
 ?>
 
+<?php if ($flashSuccess): ?><div class="alert alert-success" role="status"><?= h($flashSuccess) ?></div><?php endif; ?>
+<?php if ($flashError): ?><div class="alert alert-danger" role="alert"><?= h($flashError) ?></div><?php endif; ?>
+
 <section class="shopfloor-shell d-flex flex-column">
     <div class="shopfloor-panel mb-4" style="order:2;">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
             <h1 class="h4 mb-0">Pausas e paragens</h1>
             <span class="small text-secondary">Gestão RH/Admin de tipos e histórico.</span>
         </div>
-
-        <?php if ($flashSuccess): ?><div class="alert alert-success"><?= h($flashSuccess) ?></div><?php endif; ?>
-        <?php if ($flashError): ?><div class="alert alert-danger"><?= h($flashError) ?></div><?php endif; ?>
 
         <form method="post">
             <input type="hidden" name="action" value="save_types">
